@@ -157,7 +157,9 @@ fun RecentDocumentCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Restaurar PDF",
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

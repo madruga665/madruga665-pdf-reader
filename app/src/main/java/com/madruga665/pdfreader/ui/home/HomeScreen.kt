@@ -14,13 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -44,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.ui.components.BackupActionsDialog
@@ -167,6 +166,7 @@ fun HomeScreen(
                 if (windowWidthSizeClass == WindowWidthSizeClass.Compact) {
                     NeobrutalistIconButton(
                         onClick = onOpenDocumentLauncher,
+                        modifier = Modifier.testTag("home_open_pdf_fab"),
                         containerColor = colors.accentYellow,
                         contentColor = colors.onAccent,
                         size = 56.dp,
@@ -183,6 +183,7 @@ fun HomeScreen(
                 } else {
                     NeobrutalistButton(
                         onClick = onOpenDocumentLauncher,
+                        modifier = Modifier.testTag("home_open_pdf_fab"),
                         containerColor = colors.accentYellow,
                         contentColor = colors.onAccent,
                         borderWidth = NeobrutalismMetrics.BorderWidth,
@@ -219,14 +220,10 @@ fun HomeScreen(
                     onAddFolderClick = onPinFolderLauncher,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (windowWidthSizeClass == WindowWidthSizeClass.Compact) {
-                CompactHomeContent(
-                    viewState = viewState,
-                    onIntent = onIntent
-                )
             } else {
-                ExpandedHomeContent(
+                HomeContentGrid(
                     viewState = viewState,
+                    windowWidthSizeClass = windowWidthSizeClass,
                     onIntent = onIntent
                 )
             }
@@ -304,108 +301,89 @@ fun HomeScreen(
 }
 
 @Composable
-private fun CompactHomeContent(
+private fun HomeContentGrid(
     viewState: HomeViewState,
+    windowWidthSizeClass: WindowWidthSizeClass,
     onIntent: (HomeIntent) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 96.dp)
-    ) {
-        if (viewState.recentDocuments.isNotEmpty()) {
-            item {
-                SectionHeader(
-                    title = "Jump Back In",
-                    count = viewState.recentDocuments.size,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp)
-                )
-            }
+    val metrics = HomeLayoutPolicy.metricsFor(windowWidthSizeClass)
+    val visibleSections = HomeLayoutPolicy.visibleSections(
+        hasFavoriteFolders = viewState.favoriteFolders.isNotEmpty(),
+        hasRecentDocuments = viewState.recentDocuments.isNotEmpty()
+    )
+    val gridState = rememberLazyGridState()
 
-            item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 20.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(viewState.recentDocuments, key = { it.id.ifBlank { it.uri } }) { recent ->
-                        RecentDocumentCard(
-                            document = recent,
-                            onClick = {
-                                onIntent(HomeIntent.OpenDocument(Uri.parse(recent.uri)))
-                            },
-                            onRemoveClick = {
-                                onIntent(HomeIntent.RemoveRecent(recent.uri))
-                            },
-                            onRelinkClick = if (!recent.isAvailable && recent.id.isNotBlank()) {
-                                { onIntent(HomeIntent.RequestRelinkPdf(recent.id)) }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier.width(264.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        if (viewState.favoriteFolders.isNotEmpty()) {
-            item {
-                Spacer(modifier = Modifier.height(22.dp))
-                SectionHeader(
-                    title = "Favorite Folders",
-                    count = viewState.favoriteFolders.size,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                )
-            }
-
-            items(viewState.favoriteFolders, key = { it.treeUri }) { folder ->
-                FavoriteFolderCard(
-                    folder = folder,
-                    onClick = {
-                        onIntent(HomeIntent.SelectFolder(folder))
-                    },
-                    onRemoveClick = {
-                        onIntent(HomeIntent.RemoveFolder(folder.treeUri))
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExpandedHomeContent(
-    viewState: HomeViewState,
-    onIntent: (HomeIntent) -> Unit,
-    modifier: Modifier = Modifier
-) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 320.dp),
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 96.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        columns = GridCells.Fixed(metrics.columns),
+        state = gridState,
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("home_content_grid"),
+        contentPadding = PaddingValues(
+            start = metrics.horizontalPadding,
+            end = metrics.horizontalPadding,
+            top = metrics.topPadding,
+            bottom = metrics.bottomPadding
+        ),
+        horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacing),
+        verticalArrangement = Arrangement.spacedBy(metrics.itemSpacing)
     ) {
-        if (viewState.recentDocuments.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                SectionHeader(
-                    title = "Jump Back In",
-                    count = viewState.recentDocuments.size,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
+        visibleSections.forEachIndexed { index, section ->
+            val sectionTopPadding = if (index > 0) metrics.sectionTopSpacing else 0.dp
+            when (section) {
+                HomeSection.FAVORITE_FOLDERS -> {
+                    item(
+                        key = "header_favorite_folders",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        SectionHeader(
+                            title = "Favorite Folders",
+                            count = viewState.favoriteFolders.size,
+                            modifier = Modifier
+                                .padding(top = sectionTopPadding)
+                                .testTag("home_section_favorite_folders")
+                        )
+                    }
 
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(end = 6.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(viewState.recentDocuments, key = { it.id.ifBlank { it.uri } }) { recent ->
+                    items(
+                        items = viewState.favoriteFolders,
+                        key = { "folder_${it.treeUri}" }
+                    ) { folder ->
+                        FavoriteFolderCard(
+                            folder = folder,
+                            onClick = {
+                                onIntent(HomeIntent.SelectFolder(folder))
+                            },
+                            onRemoveClick = {
+                                onIntent(HomeIntent.RemoveFolder(folder.treeUri))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("favorite_folder_card_${folder.treeUri}")
+                        )
+                    }
+                }
+
+                HomeSection.RECENT_DOCUMENTS -> {
+                    item(
+                        key = "header_recent_documents",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        SectionHeader(
+                            title = "Jump Back In",
+                            count = viewState.recentDocuments.size,
+                            modifier = Modifier
+                                .padding(top = sectionTopPadding)
+                                .testTag("home_section_recent_documents")
+                        )
+                    }
+
+                    items(
+                        items = viewState.recentDocuments,
+                        key = { "recent_${it.id.ifBlank { it.uri }}" }
+                    ) { recent ->
+                        val cardId = recent.id.ifBlank { recent.uri }
                         RecentDocumentCard(
                             document = recent,
                             onClick = {
@@ -419,33 +397,12 @@ private fun ExpandedHomeContent(
                             } else {
                                 null
                             },
-                            modifier = Modifier.width(284.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("recent_document_card_$cardId")
                         )
                     }
                 }
-            }
-        }
-
-        if (viewState.favoriteFolders.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Spacer(modifier = Modifier.height(12.dp))
-                SectionHeader(
-                    title = "Favorite Folders",
-                    count = viewState.favoriteFolders.size,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
-
-            items(viewState.favoriteFolders, key = { it.treeUri }) { folder ->
-                FavoriteFolderCard(
-                    folder = folder,
-                    onClick = {
-                        onIntent(HomeIntent.SelectFolder(folder))
-                    },
-                    onRemoveClick = {
-                        onIntent(HomeIntent.RemoveFolder(folder.treeUri))
-                    }
-                )
             }
         }
     }
