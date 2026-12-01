@@ -30,6 +30,7 @@ import com.madruga665.pdfreader.ui.components.NeobrutalistDialog
 import com.madruga665.pdfreader.ui.components.SpeedSelectorControl
 import com.madruga665.pdfreader.ui.reader.ReaderViewState
 import com.madruga665.pdfreader.ui.theme.PdfReaderTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -147,6 +148,26 @@ class ReaderScreenTest {
         composeTestRule.onNodeWithText(SpeedPreset.SLOW.displayLabel).assertIsNotSelected()
         composeTestRule.onNodeWithText(SpeedPreset.MEDIUM.displayLabel).assertIsSelected()
         composeTestRule.onNodeWithText(SpeedPreset.FAST.displayLabel).assertIsNotSelected()
+    }
+
+    @Test
+    fun speedSelectorControl_stepButtonsAdjustSpeedByOnePxPerClick() {
+        val emittedSpeeds = mutableListOf<Float>()
+        composeTestRule.setContent {
+            PdfReaderTheme(darkTheme = false) {
+                SpeedSelectorControl(
+                    currentSpeedPxPerSec = 90f,
+                    activePreset = SpeedPreset.MEDIUM,
+                    onSpeedChange = { emittedSpeeds += it },
+                    onPresetSelect = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Decrease Speed").performClick()
+        composeTestRule.onNodeWithContentDescription("Increase Speed").performClick()
+
+        assertEquals(listOf(89f, 91f), emittedSpeeds)
     }
 
     @Test

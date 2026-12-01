@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.model.ScrollConfiguration
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import com.madruga665.pdfreader.ui.theme.NeobrutalismMetrics
 import com.madruga665.pdfreader.ui.theme.NeobrutalismTheme
@@ -97,7 +98,7 @@ fun SpeedSelectorControl(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             NeobrutalistIconButton(
-                onClick = { onSpeedChange((currentSpeedPxPerSec - 10f).coerceIn(10f, 500f)) },
+                onClick = { onSpeedChange(ScrollConfiguration.stepVelocity(currentSpeedPxPerSec, -1)) },
                 containerColor = colors.background,
                 contentColor = colors.onSurface,
                 size = 36.dp,
@@ -115,7 +116,7 @@ fun SpeedSelectorControl(
             Slider(
                 value = currentSpeedPxPerSec,
                 onValueChange = onSpeedChange,
-                valueRange = 10f..500f,
+                valueRange = ScrollConfiguration.MIN_VELOCITY_PX_PER_SEC..ScrollConfiguration.MAX_VELOCITY_PX_PER_SEC,
                 modifier = Modifier.weight(1f),
                 colors = SliderDefaults.colors(
                     thumbColor = if (colors.isDark) colors.accentYellow else colors.onSurface,
@@ -133,7 +134,7 @@ fun SpeedSelectorControl(
             )
 
             NeobrutalistIconButton(
-                onClick = { onSpeedChange((currentSpeedPxPerSec + 10f).coerceIn(10f, 500f)) },
+                onClick = { onSpeedChange(ScrollConfiguration.stepVelocity(currentSpeedPxPerSec, +1)) },
                 containerColor = colors.background,
                 contentColor = colors.onSurface,
                 size = 36.dp,
