@@ -40,24 +40,14 @@ object HomeLayoutPolicy {
 
     fun metricsFor(windowWidthSizeClass: WindowWidthSizeClass): HomeLayoutMetrics {
         val columns = recentColumnsFor(windowWidthSizeClass)
-        return if (columns == 1) {
-            HomeLayoutMetrics(
-                columns = 1,
-                horizontalPadding = 16.dp,
-                topPadding = 16.dp,
-                bottomPadding = 104.dp,
-                itemSpacing = 12.dp,
-                sectionTopSpacing = 12.dp
-            )
-        } else {
-            HomeLayoutMetrics(
-                columns = 2,
-                horizontalPadding = 24.dp,
-                topPadding = 16.dp,
-                bottomPadding = 104.dp,
-                itemSpacing = 16.dp,
-                sectionTopSpacing = 12.dp
-            )
-        }
+        val isCompact = columns == 1
+        return HomeLayoutMetrics(
+            columns = columns,
+            horizontalPadding = if (isCompact) 16.dp else 24.dp,
+            topPadding = 16.dp,
+            bottomPadding = 104.dp,
+            itemSpacing = if (isCompact) 12.dp else 16.dp,
+            sectionTopSpacing = 12.dp
+        )
     }
 }

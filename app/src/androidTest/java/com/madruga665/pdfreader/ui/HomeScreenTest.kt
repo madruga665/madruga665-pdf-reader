@@ -1,10 +1,9 @@
 package com.madruga665.pdfreader.ui
 
 import android.net.Uri
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +15,7 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import com.madruga665.pdfreader.core.model.FavoriteFolder
@@ -499,8 +499,10 @@ class HomeScreenTest {
         onIntent: (HomeIntent) -> Unit = {}
     ) {
         composeTestRule.setContent {
-            PdfReaderTheme(darkTheme = darkTheme) {
-                Box(modifier = Modifier.requiredSize(viewportWidth, viewportHeight)) {
+            DeviceConfigurationOverride(
+                DeviceConfigurationOverride.ForcedSize(DpSize(viewportWidth, viewportHeight))
+            ) {
+                PdfReaderTheme(darkTheme = darkTheme) {
                     HomeScreen(
                         viewState = viewState,
                         onIntent = onIntent,
