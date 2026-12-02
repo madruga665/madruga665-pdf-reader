@@ -418,6 +418,7 @@ fun NeobrutalistDialog(
     title: String,
     modifier: Modifier = Modifier,
     icon: (@Composable () -> Unit)? = null,
+    headerAction: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -465,6 +466,9 @@ fun NeobrutalistDialog(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (headerAction != null) {
+                            headerAction()
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))

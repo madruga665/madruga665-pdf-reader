@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.ui.components.BackupActionsDialog
@@ -51,8 +53,10 @@ import com.madruga665.pdfreader.ui.components.FolderContentsDialog
 import com.madruga665.pdfreader.ui.components.HomeEmptyState
 import com.madruga665.pdfreader.ui.components.NeobrutalistBadge
 import com.madruga665.pdfreader.ui.components.NeobrutalistButton
+import com.madruga665.pdfreader.ui.components.NeobrutalistCard
 import com.madruga665.pdfreader.ui.components.NeobrutalistIconBox
 import com.madruga665.pdfreader.ui.components.NeobrutalistIconButton
+import com.madruga665.pdfreader.ui.components.NeobrutalistSearchField
 import com.madruga665.pdfreader.ui.components.NeobrutalistSnackbarHost
 import com.madruga665.pdfreader.ui.components.RecentDocumentCard
 import com.madruga665.pdfreader.ui.components.RestorePreviewDialog
@@ -262,6 +266,17 @@ fun HomeScreen(
                     },
                     onUnpinFolder = {
                         onIntent(HomeIntent.RemoveFolder(folder.treeUri))
+                    },
+                    isSearchVisible = viewState.isFolderSearchVisible,
+                    searchQuery = viewState.folderSearchQuery,
+                    onToggleSearch = {
+                        onIntent(HomeIntent.ToggleFolderSearch)
+                    },
+                    onSearchQueryChange = { query ->
+                        onIntent(HomeIntent.UpdateFolderSearchQuery(query))
+                    },
+                    onCloseSearch = {
+                        onIntent(HomeIntent.CloseFolderSearch)
                     }
                 )
             }
@@ -339,7 +354,7 @@ private fun HomeContentGrid(
                     ) {
                         SectionHeader(
                             title = "Favorite Folders",
-                            count = viewState.favoriteFolders.size,
+                            badgeText = "${viewState.favoriteFolders.size}",
                             modifier = Modifier
                                 .padding(top = sectionTopPadding)
                                 .testTag("home_section_favorite_folders")
@@ -366,41 +381,130 @@ private fun HomeContentGrid(
                 }
 
                 HomeSection.RECENT_DOCUMENTS -> {
+                    val filteredRecents = viewState.filteredRecentDocuments
+                    val recentsBadgeText = if (viewState.hasActiveRecentsQuery) {
+                        "${filteredRecents.size}/${viewState.recentDocuments.size}"
+                    } else {
+                        "${viewState.recentDocuments.size}"
+                    }
+
                     item(
                         key = "header_recent_documents",
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
+                        val colors = NeobrutalismTheme.colors
                         SectionHeader(
                             title = "Jump Back In",
-                            count = viewState.recentDocuments.size,
+                            badgeText = recentsBadgeText,
+                            badgeTestTag = "recents_count_badge",
+                            trailingAction = {
+                                NeobrutalistIconButton(
+                                    onClick = { onIntent(HomeIntent.ToggleRecentsSearch) },
+                                    modifier = Modifier.testTag("recents_search_toggle"),
+                                    containerColor = if (viewState.isRecentsSearchVisible) colors.accentYellow else colors.surface,
+                                    contentColor = if (viewState.isRecentsSearchVisible) colors.onAccent else colors.onSurface,
+                                    size = 40.dp
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = if (viewState.isRecentsSearchVisible) {
+                                            "Fechar busca nos recentes"
+                                        } else {
+                                            "Buscar nos recentes"
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .padding(top = sectionTopPadding)
                                 .testTag("home_section_recent_documents")
                         )
                     }
 
-                    items(
-                        items = viewState.recentDocuments,
-                        key = { "recent_${it.id.ifBlank { it.uri }}" }
-                    ) { recent ->
-                        val cardId = recent.id.ifBlank { recent.uri }
-                        RecentDocumentCard(
-                            document = recent,
-                            onClick = {
-                                onIntent(HomeIntent.OpenDocument(Uri.parse(recent.uri)))
-                            },
-                            onRemoveClick = {
-                                onIntent(HomeIntent.RemoveRecent(recent.uri))
-                            },
-                            onRelinkClick = if (!recent.isAvailable && recent.id.isNotBlank()) {
-                                { onIntent(HomeIntent.RequestRelinkPdf(recent.id)) }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("recent_document_card_$cardId")
-                        )
+                    if (viewState.isRecentsSearchVisible) {
+                        item(
+                            key = "search_recent_documents",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            NeobrutalistSearchField(
+                                query = viewState.recentsSearchQuery,
+                                onQueryChange = { query ->
+                                    onIntent(HomeIntent.UpdateRecentsSearchQuery(query))
+                                },
+                                onClose = {
+                                    onIntent(HomeIntent.CloseRecentsSearch)
+                                },
+                                placeholder = "Buscar nos recentes...",
+                                inputTestTag = "recents_search_input",
+                                clearButtonTestTag = "recents_search_clear"
+                            )
+                        }
+                    }
+
+                    if (filteredRecents.isEmpty() && viewState.hasActiveRecentsQuery) {
+                        item(
+                            key = "empty_search_recent_documents",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            val colors = NeobrutalismTheme.colors
+                            NeobrutalistCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("recents_search_empty"),
+                                containerColor = colors.surface,
+                                borderWidth = NeobrutalismMetrics.BorderWidthCompact,
+                                shadowOffset = NeobrutalismMetrics.ShadowOffsetCompact
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Nenhum documento encontrado para \"${viewState.recentsSearchQuery.trim()}\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.subtext,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    NeobrutalistButton(
+                                        text = "Limpar busca",
+                                        onClick = { onIntent(HomeIntent.UpdateRecentsSearchQuery("")) },
+                                        containerColor = colors.accentYellow,
+                                        contentColor = colors.onAccent,
+                                        borderWidth = NeobrutalismMetrics.BorderWidthCompact,
+                                        shadowOffset = NeobrutalismMetrics.ShadowOffsetCompact,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = filteredRecents,
+                            key = { "recent_${it.id.ifBlank { it.uri }}" }
+                        ) { recent ->
+                            val cardId = recent.id.ifBlank { recent.uri }
+                            RecentDocumentCard(
+                                document = recent,
+                                onClick = {
+                                    onIntent(HomeIntent.OpenDocument(Uri.parse(recent.uri)))
+                                },
+                                onRemoveClick = {
+                                    onIntent(HomeIntent.RemoveRecent(recent.uri))
+                                },
+                                onRelinkClick = if (!recent.isAvailable && recent.id.isNotBlank()) {
+                                    { onIntent(HomeIntent.RequestRelinkPdf(recent.id)) }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("recent_document_card_$cardId")
+                            )
+                        }
                     }
                 }
             }
@@ -411,23 +515,33 @@ private fun HomeContentGrid(
 @Composable
 private fun SectionHeader(
     title: String,
-    count: Int,
-    modifier: Modifier = Modifier
+    badgeText: String,
+    modifier: Modifier = Modifier,
+    badgeTestTag: String? = null,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     val colors = NeobrutalismTheme.colors
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = colors.onSurface
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
 
+        if (trailingAction != null) {
+            trailingAction()
+        }
+
         NeobrutalistBadge(
-            text = "$count",
+            text = badgeText,
+            modifier = if (badgeTestTag != null) Modifier.testTag(badgeTestTag) else Modifier,
             containerColor = colors.accentBlue,
             contentColor = colors.onAccent,
             borderWidth = NeobrutalismMetrics.BorderWidthCompact,

@@ -28,4 +28,12 @@ sealed interface HomeIntent {
     data object ConfirmConsolidateRelinkConflict : HomeIntent
     data object OpenExistingFromRelinkConflict : HomeIntent
     data object DismissRelinkConflict : HomeIntent
+
+    data object ToggleRecentsSearch : HomeIntent
+    data class UpdateRecentsSearchQuery(val query: String) : HomeIntent
+    data object CloseRecentsSearch : HomeIntent
+
+    data object ToggleFolderSearch : HomeIntent
+    data class UpdateFolderSearchQuery(val query: String) : HomeIntent
+    data object CloseFolderSearch : HomeIntent
 }

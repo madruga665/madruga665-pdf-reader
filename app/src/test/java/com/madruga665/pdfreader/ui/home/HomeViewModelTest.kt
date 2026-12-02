@@ -729,4 +729,144 @@ class HomeViewModelTest {
             )
         }
     }
+
+    @Test
+    fun recentsSearch_toggleFilterClearClose_andResetsWhenRecentsBecomeEmpty() = runTest {
+        val recentsFlow = kotlinx.coroutines.flow.MutableStateFlow(
+            listOf(
+                RecentDocument(
+                    id = "doc-1",
+                    uri = "content://pdf/1",
+                    fileName = "Relatório Anual.pdf",
+                    pageCount = 10,
+                    lastReadPageIndex = 2,
+                    progressRatio = 0.2f
+                ),
+                RecentDocument(
+                    id = "doc-2",
+                    uri = "content://pdf/2",
+                    fileName = "Manual Kotlin.pdf",
+                    pageCount = 20,
+                    lastReadPageIndex = 5,
+                    progressRatio = 0.25f
+                )
+            )
+        )
+        coEvery { recentsRepository.getRecentDocuments() } returns recentsFlow
+
+        val vm = HomeViewModel(
+            recentsRepository = recentsRepository,
+            favoriteFoldersRepository = favoriteFoldersRepository
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(false, vm.viewState.value.isRecentsSearchVisible)
+        assertEquals(2, vm.viewState.value.filteredRecentDocuments.size)
+
+        vm.onIntent(HomeIntent.ToggleRecentsSearch)
+        assertEquals(true, vm.viewState.value.isRecentsSearchVisible)
+        assertEquals(false, vm.viewState.value.hasActiveRecentsQuery)
+
+        vm.onIntent(HomeIntent.UpdateRecentsSearchQuery("relatorio"))
+        assertEquals(true, vm.viewState.value.hasActiveRecentsQuery)
+        assertEquals(listOf("doc-1"), vm.viewState.value.filteredRecentDocuments.map { it.id })
+
+        vm.onIntent(HomeIntent.UpdateRecentsSearchQuery("nao-existe"))
+        assertTrue(vm.viewState.value.filteredRecentDocuments.isEmpty())
+        assertEquals(false, vm.viewState.value.isEmpty)
+
+        vm.onIntent(HomeIntent.ToggleRecentsSearch)
+        assertEquals(false, vm.viewState.value.isRecentsSearchVisible)
+        assertEquals("", vm.viewState.value.recentsSearchQuery)
+        assertEquals(2, vm.viewState.value.filteredRecentDocuments.size)
+
+        vm.onIntent(HomeIntent.UpdateRecentsSearchQuery("manual"))
+        assertEquals(listOf("doc-2"), vm.viewState.value.filteredRecentDocuments.map { it.id })
+        vm.onIntent(HomeIntent.CloseRecentsSearch)
+        assertEquals(false, vm.viewState.value.isRecentsSearchVisible)
+        assertEquals("", vm.viewState.value.recentsSearchQuery)
+
+        vm.onIntent(HomeIntent.UpdateRecentsSearchQuery("manual"))
+        recentsFlow.value = emptyList()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(false, vm.viewState.value.isRecentsSearchVisible)
+        assertEquals("", vm.viewState.value.recentsSearchQuery)
+    }
+
+    @Test
+    fun folderSearch_isIndependentFromRecentsSearch_andResetsOnCloseSwitchOrRemove() = runTest {
+        val recents = listOf(
+            RecentDocument(
+                id = "doc-1",
+                uri = "content://pdf/1",
+                fileName = "Guia Rápido.pdf",
+                pageCount = 5,
+                lastReadPageIndex = 0,
+                progressRatio = 0.0f
+            )
+        )
+        coEvery { recentsRepository.getRecentDocuments() } returns flowOf(recents)
+
+        val folderA = FavoriteFolder(treeUri = "content://tree/a", displayName = "Estudos", cachedFileCount = 2)
+        val folderB = FavoriteFolder(treeUri = "content://tree/b", displayName = "Livros", cachedFileCount = 1)
+        val pdfsA = listOf(
+            FolderPdfItem(uri = "content://pdf/a1", fileName = "Cálculo I.pdf"),
+            FolderPdfItem(uri = "content://pdf/a2", fileName = "Física Clássica.pdf")
+        )
+        val pdfsB = listOf(
+            FolderPdfItem(uri = "content://pdf/b1", fileName = "Clean Architecture.pdf")
+        )
+        val uriA = mockk<Uri>(relaxed = true)
+        val uriB = mockk<Uri>(relaxed = true)
+        every { Uri.parse(folderA.treeUri) } returns uriA
+        every { Uri.parse(folderB.treeUri) } returns uriB
+        coEvery { favoriteFoldersRepository.scanFolderPdfs(uriA) } returns Result.success(pdfsA)
+        coEvery { favoriteFoldersRepository.scanFolderPdfs(uriB) } returns Result.success(pdfsB)
+
+        val vm = HomeViewModel(
+            recentsRepository = recentsRepository,
+            favoriteFoldersRepository = favoriteFoldersRepository
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Activate recents search first
+        vm.onIntent(HomeIntent.UpdateRecentsSearchQuery("guia"))
+        assertEquals(true, vm.viewState.value.isRecentsSearchVisible)
+
+        // Open folder A and search inside it
+        vm.onIntent(HomeIntent.SelectFolder(folderA))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        vm.onIntent(HomeIntent.ToggleFolderSearch)
+        assertEquals(true, vm.viewState.value.isFolderSearchVisible)
+        vm.onIntent(HomeIntent.UpdateFolderSearchQuery("calculo"))
+        assertEquals(listOf("content://pdf/a1"), vm.viewState.value.filteredActiveFolderPdfs.map { it.uri })
+        // Recents search remains untouched
+        assertEquals("guia", vm.viewState.value.recentsSearchQuery)
+
+        // Switch to folder B -> folder search resets, recents search stays intact
+        vm.onIntent(HomeIntent.SelectFolder(folderB))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(false, vm.viewState.value.isFolderSearchVisible)
+        assertEquals("", vm.viewState.value.folderSearchQuery)
+        assertEquals(1, vm.viewState.value.filteredActiveFolderPdfs.size)
+        assertEquals("guia", vm.viewState.value.recentsSearchQuery)
+
+        // Search inside folder B then close dialog -> folder search resets
+        vm.onIntent(HomeIntent.UpdateFolderSearchQuery("clean"))
+        assertEquals(true, vm.viewState.value.hasActiveFolderQuery)
+        vm.onIntent(HomeIntent.SelectFolder(null))
+        assertEquals(false, vm.viewState.value.isFolderSearchVisible)
+        assertEquals("", vm.viewState.value.folderSearchQuery)
+
+        // Reopen folder A, search, then remove active folder -> folder search resets
+        vm.onIntent(HomeIntent.SelectFolder(folderA))
+        testDispatcher.scheduler.advanceUntilIdle()
+        vm.onIntent(HomeIntent.UpdateFolderSearchQuery("fisica"))
+        vm.onIntent(HomeIntent.RemoveFolder(folderA.treeUri))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertNull(vm.viewState.value.activeFolder)
+        assertEquals(false, vm.viewState.value.isFolderSearchVisible)
+        assertEquals("", vm.viewState.value.folderSearchQuery)
+    }
 }

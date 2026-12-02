@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import com.madruga665.pdfreader.core.model.FavoriteFolder
+import com.madruga665.pdfreader.core.model.FolderPdfItem
 import com.madruga665.pdfreader.core.model.RecentDocument
 import com.madruga665.pdfreader.ui.home.HomeIntent
 import com.madruga665.pdfreader.ui.home.HomeScreen
@@ -488,6 +489,197 @@ class HomeScreenTest {
 
         relinkButton.performClick()
         assertEquals(HomeIntent.RequestRelinkPdf("doc-10"), capturedIntents.last())
+    }
+
+    // Spec 010 - US1: Recents search toggle, filtering, badge X/Y, empty search state & actions
+    @Test
+    fun recentsSearch_filtersAccentInsensitively_preservesFolders_andShowsEmptySearchState() {
+        val folder = sampleFolder(index = 1)
+        val recents = listOf(
+            sampleRecent(index = 1).copy(fileName = "Relatório Anual.pdf"),
+            sampleRecent(index = 2).copy(fileName = "Manual Kotlin.pdf"),
+            sampleRecent(index = 3).copy(fileName = "Relatorio Trimestral.pdf")
+        )
+        val capturedIntents = mutableListOf<HomeIntent>()
+
+        setHomeContent(
+            viewState = HomeViewState(
+                favoriteFolders = listOf(folder),
+                recentDocuments = recents,
+                isRecentsSearchVisible = true,
+                recentsSearchQuery = "relatorio"
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Compact,
+            viewportWidth = 412.dp,
+            viewportHeight = 915.dp,
+            onIntent = { capturedIntents.add(it) }
+        )
+
+        composeTestRule.onNodeWithTag("home_section_favorite_folders").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recents_search_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recents_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2/3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recent_document_card_doc-1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recent_document_card_doc-3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recent_document_card_doc-2").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("recent_document_card_doc-1").performClick()
+        assertEquals(HomeIntent.OpenDocument(Uri.parse(recents[0].uri)), capturedIntents.last())
+
+        composeTestRule.onNodeWithTag("recents_search_clear").performClick()
+        assertEquals(HomeIntent.UpdateRecentsSearchQuery(""), capturedIntents.last())
+
+        composeTestRule.onNodeWithTag("recents_search_toggle").performClick()
+        assertEquals(HomeIntent.ToggleRecentsSearch, capturedIntents.last())
+    }
+
+    @Test
+    fun recentsSearch_noMatches_showsEmptySearchCardAndKeepsSearchFieldVisible() {
+        val recents = listOf(sampleRecent(index = 1).copy(fileName = "Manual Kotlin.pdf"))
+        val capturedIntents = mutableListOf<HomeIntent>()
+
+        setHomeContent(
+            viewState = HomeViewState(
+                recentDocuments = recents,
+                isRecentsSearchVisible = true,
+                recentsSearchQuery = "inexistente"
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Compact,
+            viewportWidth = 412.dp,
+            viewportHeight = 800.dp,
+            onIntent = { capturedIntents.add(it) }
+        )
+
+        composeTestRule.onNodeWithTag("recents_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0/1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recents_search_empty").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Limpar busca").assertIsDisplayed().performClick()
+        assertEquals(HomeIntent.UpdateRecentsSearchQuery(""), capturedIntents.last())
+    }
+
+    // Spec 010 - US2: FolderContentsDialog search toggle, filtering, empty-search state & click
+    @Test
+    fun folderContentsDialog_searchFiltersPdfsAndOpensFilteredItem() {
+        val folder = sampleFolder(index = 1)
+        val pdfs = listOf(
+            FolderPdfItem(uri = "content://pdf/1", fileName = "Cálculo I.pdf", fileSizeBytes = 2048L),
+            FolderPdfItem(uri = "content://pdf/2", fileName = "Física Clássica.pdf", fileSizeBytes = 4096L)
+        )
+        val capturedIntents = mutableListOf<HomeIntent>()
+
+        setHomeContent(
+            viewState = HomeViewState(
+                favoriteFolders = listOf(folder),
+                activeFolder = folder,
+                activeFolderPdfs = pdfs,
+                isFolderSearchVisible = true,
+                folderSearchQuery = "calculo"
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Expanded,
+            viewportWidth = 1024.dp,
+            viewportHeight = 768.dp,
+            onIntent = { capturedIntents.add(it) }
+        )
+
+        composeTestRule.onNodeWithTag("folder_search_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("folder_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cálculo I.pdf").assertIsDisplayed().performClick()
+        assertEquals(HomeIntent.OpenPdfFromFolder(Uri.parse("content://pdf/1")), capturedIntents.last())
+        composeTestRule.onNodeWithText("Física Clássica.pdf").assertDoesNotExist()
+    }
+
+    @Test
+    fun folderContentsDialog_noMatches_showsSearchEmptyStateDistinctFromEmptyFolder() {
+        val folder = sampleFolder(index = 1)
+        val pdfs = listOf(
+            FolderPdfItem(uri = "content://pdf/1", fileName = "Cálculo I.pdf")
+        )
+        val capturedIntents = mutableListOf<HomeIntent>()
+
+        setHomeContent(
+            viewState = HomeViewState(
+                favoriteFolders = listOf(folder),
+                activeFolder = folder,
+                activeFolderPdfs = pdfs,
+                isFolderSearchVisible = true,
+                folderSearchQuery = "historia"
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Compact,
+            viewportWidth = 412.dp,
+            viewportHeight = 800.dp,
+            onIntent = { capturedIntents.add(it) }
+        )
+
+        composeTestRule.onNodeWithTag("folder_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("folder_search_empty").assertIsDisplayed()
+        composeTestRule.onNodeWithText("No PDF files found in this folder.").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Limpar busca").performClick()
+        assertEquals(HomeIntent.UpdateFolderSearchQuery(""), capturedIntents.last())
+    }
+
+    @Test
+    fun folderContentsDialog_emptyFolder_hidesSearchToggle() {
+        val folder = sampleFolder(index = 1)
+
+        setHomeContent(
+            viewState = HomeViewState(
+                favoriteFolders = listOf(folder),
+                activeFolder = folder,
+                activeFolderPdfs = emptyList(),
+                isLoading = false
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Compact,
+            viewportWidth = 412.dp,
+            viewportHeight = 800.dp
+        )
+
+        composeTestRule.onNodeWithText("No PDF files found in this folder.").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("folder_search_toggle").assertDoesNotExist()
+    }
+
+    // Spec 010 - US3: Responsive full-width search field above 2-column filtered grid on Expanded
+    @Test
+    fun expandedLayout_recentsSearchSpansFullWidthAboveTwoColumnFilteredResults() {
+        val recents = listOf(
+            sampleRecent(index = 1).copy(fileName = "Livro Alpha.pdf"),
+            sampleRecent(index = 2).copy(fileName = "Livro Beta.pdf"),
+            sampleRecent(index = 3).copy(fileName = "Nota Avulsa.pdf")
+        )
+
+        setHomeContent(
+            viewState = HomeViewState(
+                recentDocuments = recents,
+                isRecentsSearchVisible = true,
+                recentsSearchQuery = "livro"
+            ),
+            windowWidthSizeClass = WindowWidthSizeClass.Expanded,
+            viewportWidth = 1024.dp,
+            viewportHeight = 768.dp,
+            darkTheme = true
+        )
+
+        val searchBounds = composeTestRule.onNodeWithTag("recents_search_input")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val card1 = composeTestRule.onNodeWithTag("recent_document_card_doc-1")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val card2 = composeTestRule.onNodeWithTag("recent_document_card_doc-2")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected search field (${searchBounds.bottom}) above filtered cards (${card1.top})",
+            searchBounds.bottom < card1.top
+        )
+        assertTrue(
+            "Expected filtered cards in 2 columns side-by-side: card1.top=${card1.top}, card2.top=${card2.top}",
+            abs((card1.top - card2.top).value) <= 1f && card1.right < card2.left
+        )
+        assertTrue(
+            "Expected search field wider than a single column card",
+            searchBounds.width > card1.width
+        )
     }
 
     private fun setHomeContent(

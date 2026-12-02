@@ -40,7 +40,14 @@ class HomeViewModel(
     init {
         viewModelScope.launch {
             recentsRepository.getRecentDocuments().collect { recents ->
-                _viewState.update { it.copy(recentDocuments = recents, isLoading = false) }
+                _viewState.update { state ->
+                    state.copy(
+                        recentDocuments = recents,
+                        isLoading = false,
+                        isRecentsSearchVisible = if (recents.isEmpty()) false else state.isRecentsSearchVisible,
+                        recentsSearchQuery = if (recents.isEmpty()) "" else state.recentsSearchQuery
+                    )
+                }
                 if (!hasRunInitialAvailabilityCheck && recents.isNotEmpty() && availabilityChecker != null) {
                     hasRunInitialAvailabilityCheck = true
                     revalidateRecentsAvailability(recents)
@@ -78,6 +85,40 @@ class HomeViewModel(
             is HomeIntent.ConfirmConsolidateRelinkConflict -> confirmConsolidateRelinkConflict()
             is HomeIntent.OpenExistingFromRelinkConflict -> openExistingFromRelinkConflict()
             is HomeIntent.DismissRelinkConflict -> _viewState.update { it.copy(relinkConflict = null) }
+            is HomeIntent.ToggleRecentsSearch -> toggleRecentsSearch()
+            is HomeIntent.UpdateRecentsSearchQuery -> _viewState.update {
+                it.copy(isRecentsSearchVisible = true, recentsSearchQuery = intent.query)
+            }
+            is HomeIntent.CloseRecentsSearch -> _viewState.update {
+                it.copy(isRecentsSearchVisible = false, recentsSearchQuery = "")
+            }
+            is HomeIntent.ToggleFolderSearch -> toggleFolderSearch()
+            is HomeIntent.UpdateFolderSearchQuery -> _viewState.update {
+                it.copy(isFolderSearchVisible = true, folderSearchQuery = intent.query)
+            }
+            is HomeIntent.CloseFolderSearch -> _viewState.update {
+                it.copy(isFolderSearchVisible = false, folderSearchQuery = "")
+            }
+        }
+    }
+
+    private fun toggleRecentsSearch() {
+        _viewState.update { state ->
+            if (state.isRecentsSearchVisible) {
+                state.copy(isRecentsSearchVisible = false, recentsSearchQuery = "")
+            } else {
+                state.copy(isRecentsSearchVisible = true)
+            }
+        }
+    }
+
+    private fun toggleFolderSearch() {
+        _viewState.update { state ->
+            if (state.isFolderSearchVisible) {
+                state.copy(isFolderSearchVisible = false, folderSearchQuery = "")
+            } else {
+                state.copy(isFolderSearchVisible = true)
+            }
         }
     }
 
@@ -264,30 +305,61 @@ class HomeViewModel(
         viewModelScope.launch {
             favoriteFoldersRepository.removeFavoriteFolder(treeUri)
             if (_viewState.value.activeFolder?.treeUri == treeUri) {
-                _viewState.update { it.copy(activeFolder = null, activeFolderPdfs = emptyList()) }
+                _viewState.update {
+                    it.copy(
+                        activeFolder = null,
+                        activeFolderPdfs = emptyList(),
+                        isFolderSearchVisible = false,
+                        folderSearchQuery = ""
+                    )
+                }
             }
         }
     }
 
     private fun selectFolder(folder: FavoriteFolder?) {
         if (folder == null) {
-            _viewState.update { it.copy(activeFolder = null, activeFolderPdfs = emptyList()) }
+            _viewState.update {
+                it.copy(
+                    activeFolder = null,
+                    activeFolderPdfs = emptyList(),
+                    isFolderSearchVisible = false,
+                    folderSearchQuery = ""
+                )
+            }
             return
         }
 
+        val isSwitchingFolder = _viewState.value.activeFolder?.treeUri != folder.treeUri
         viewModelScope.launch {
-            _viewState.update { it.copy(activeFolder = folder, isLoading = true) }
+            _viewState.update { state ->
+                state.copy(
+                    activeFolder = folder,
+                    isLoading = true,
+                    isFolderSearchVisible = if (isSwitchingFolder) false else state.isFolderSearchVisible,
+                    folderSearchQuery = if (isSwitchingFolder) "" else state.folderSearchQuery
+                )
+            }
             val uri = Uri.parse(folder.treeUri)
             val result = favoriteFoldersRepository.scanFolderPdfs(uri)
             result.fold(
                 onSuccess = { pdfs ->
-                    _viewState.update { it.copy(activeFolderPdfs = pdfs, isLoading = false) }
+                    _viewState.update { state ->
+                        state.copy(
+                            activeFolderPdfs = pdfs,
+                            isLoading = false,
+                            isFolderSearchVisible = if (pdfs.isEmpty()) false else state.isFolderSearchVisible,
+                            folderSearchQuery = if (pdfs.isEmpty()) "" else state.folderSearchQuery
+                        )
+                    }
                 },
                 onFailure = { error ->
                     _viewState.update {
                         it.copy(
                             activeFolder = null,
                             activeFolderPdfs = emptyList(),
+                            isFolderSearchVisible = false,
+                            folderSearchQuery = "",
                             isLoading = false,
                             errorMessage = "Não foi possível acessar a pasta: ${error.localizedMessage ?: "permissão expirada"}"
                         )
