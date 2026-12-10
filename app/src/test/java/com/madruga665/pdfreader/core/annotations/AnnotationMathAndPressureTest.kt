@@ -186,4 +186,39 @@ class AnnotationMathAndPressureTest {
         assertTrue(bounds.width > 0.0f)
         assertTrue(bounds.height > 0.0f)
     }
+
+    @Test
+    fun `AnnotationGeometry estimateTextNoteBounds never crashes near right margin across all font presets`() {
+        val rightEdgeXs = listOf(0.90f, 0.95f, 0.99f, 1.0f)
+        val ys = listOf(0.0f, 0.50f, 0.99f, 1.0f)
+        val fontRatios = AnnotationPalette.TEXT_FONT_SIZE_PRESETS.map { it.ratio } +
+            listOf(AnnotationConstraints.MIN_FONT_SIZE_RATIO, AnnotationConstraints.MAX_FONT_SIZE_RATIO)
+
+        for (x in rightEdgeXs) {
+            for (y in ys) {
+                for (fontSizeRatio in fontRatios) {
+                    val note = PdfAnnotation.TextNote(
+                        id = "t-edge-$x-$y-$fontSizeRatio",
+                        documentId = "doc-1",
+                        pageIndex = 0,
+                        position = NormalizedPoint(x, y),
+                        text = "Texto perto da borda direita\nSegunda linha",
+                        colorArgb = AnnotationPalette.INK_BLACK,
+                        fontSizeRatio = fontSizeRatio,
+                        maxWidthRatio = AnnotationConstraints.MIN_TEXT_MAX_WIDTH_RATIO,
+                        zOrder = 0,
+                        createdAt = 1L,
+                        updatedAt = 1L
+                    )
+                    val bounds = AnnotationGeometry.estimateTextNoteBounds(note, pageAspectRatio = 0.707f)
+                    assertTrue("left out of [0,1] for x=$x font=$fontSizeRatio", bounds.left in 0.0f..1.0f)
+                    assertTrue("right out of [0,1] for x=$x font=$fontSizeRatio", bounds.right in 0.0f..1.0f)
+                    assertTrue("top out of [0,1] for y=$y font=$fontSizeRatio", bounds.top in 0.0f..1.0f)
+                    assertTrue("bottom out of [0,1] for y=$y font=$fontSizeRatio", bounds.bottom in 0.0f..1.0f)
+                    assertTrue("left > right for x=$x font=$fontSizeRatio", bounds.left <= bounds.right)
+                    assertTrue("top > bottom for y=$y font=$fontSizeRatio", bounds.top <= bounds.bottom)
+                }
+            }
+        }
+    }
 }

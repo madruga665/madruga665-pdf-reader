@@ -19,7 +19,11 @@ import kotlin.math.roundToInt
  * and translucency rules with the interactive reader overlay (RF-06, RF-07, RF-10, RF-11, RN-06,
  * RN-07, RN-14, RF-17).
  */
-class AndroidCanvasAnnotationRenderer {
+class AndroidCanvasAnnotationRenderer internal constructor(
+    private val measureIntrinsicLineHeight: (TextPaint) -> Float
+) {
+
+    constructor() : this(DEFAULT_LINE_HEIGHT_MEASURER)
 
     fun renderPageAnnotations(
         canvas: Canvas,
@@ -265,15 +269,10 @@ class AndroidCanvasAnnotationRenderer {
         pageWidthPt: Float,
         pageHeightPt: Float
     ) {
-        val positionPx = AnnotationCoordinateMapper.toPagePixels(note.position, pageWidthPt, pageHeightPt)
         val fontSizePt = AnnotationCoordinateMapper.fontSizeToPixels(
             fontSizeRatio = note.fontSizeRatio,
             pageWidthPx = pageWidthPt
         ).coerceAtLeast(1.0f)
-
-        val availableWidthPt = (pageWidthPt - positionPx.x).coerceAtLeast(1.0f)
-        val maxBoxWidthPt = min(note.maxWidthRatio * pageWidthPt, availableWidthPt)
-        val layoutWidthPx = maxBoxWidthPt.roundToInt().coerceAtLeast(1)
 
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = computeEffectiveColorArgb(note.colorArgb, note.opacity)
@@ -281,16 +280,24 @@ class AndroidCanvasAnnotationRenderer {
             typeface = Typeface.DEFAULT
         }
 
+        val intrinsicLineHeightPt = measureIntrinsicLineHeight(textPaint)
+        val spec = computeTextNoteLayoutSpec(
+            note = note,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            intrinsicLineHeightPt = intrinsicLineHeightPt
+        )
+
         val layout = StaticLayout.Builder
-            .obtain(note.text, 0, note.text.length, textPaint, layoutWidthPx)
+            .obtain(note.text, 0, note.text.length, textPaint, spec.layoutWidthPx)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0.0f, TEXT_LINE_SPACING_MULTIPLIER)
+            .setLineSpacing(spec.lineSpacingAddPt, spec.lineSpacingMultiplier)
             .setIncludePad(false)
             .build()
 
         val textSave = canvas.save()
         try {
-            canvas.translate(positionPx.x, positionPx.y)
+            canvas.translate(spec.renderX, spec.renderY)
             layout.draw(canvas)
         } finally {
             canvas.restoreToCount(textSave)
@@ -314,11 +321,74 @@ class AndroidCanvasAnnotationRenderer {
     private fun isZeroLengthSegment(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
         kotlin.math.abs(x2 - x1) < 0.001f && kotlin.math.abs(y2 - y1) < 0.001f
 
+    internal data class TextNoteLayoutSpec(
+        val renderX: Float,
+        val renderY: Float,
+        val fontSizePt: Float,
+        val boxWidthPt: Float,
+        val layoutWidthPx: Int,
+        val targetLineHeightPt: Float,
+        val lineSpacingAddPt: Float,
+        val lineSpacingMultiplier: Float
+    )
+
     companion object {
-        private const val TEXT_LINE_SPACING_MULTIPLIER: Float = 1.15f
+        private const val TEXT_LINE_HEIGHT_MULTIPLIER: Float = 1.15f
+        private const val MIN_TEXT_BOX_WIDTH_FONT_MULTIPLIER: Float = 2.0f
+
+        private val DEFAULT_LINE_HEIGHT_MEASURER: (TextPaint) -> Float = { paint ->
+            val metrics = paint.fontMetrics
+            if (metrics != null) metrics.descent - metrics.ascent else 0.0f
+        }
 
         private val ANNOTATION_ORDER: Comparator<PdfAnnotation> =
             compareBy<PdfAnnotation>({ it.zOrder }, { it.createdAt })
+
+        /**
+         * Computes Compose-aligned TextNote layout parameters for PDF Canvas export:
+         * - Effective line height matches `fontSizePt * 1.15f` via exact `spacingAdd` + `spacingMult = 1f`
+         * - Minimum box width is `min(fontSizePt * 2f, pageWidthPt)` with `renderX` shifted left when
+         *   near the right edge so text never collapses to 1 character per line.
+         */
+        internal fun computeTextNoteLayoutSpec(
+            note: PdfAnnotation.TextNote,
+            pageWidthPt: Float,
+            pageHeightPt: Float,
+            intrinsicLineHeightPt: Float
+        ): TextNoteLayoutSpec {
+            val positionPx = AnnotationCoordinateMapper.toPagePixels(note.position, pageWidthPt, pageHeightPt)
+            val fontSizePt = AnnotationCoordinateMapper.fontSizeToPixels(
+                fontSizeRatio = note.fontSizeRatio,
+                pageWidthPx = pageWidthPt
+            ).coerceAtLeast(1.0f)
+
+            val minBoxWidthPt = (fontSizePt * MIN_TEXT_BOX_WIDTH_FONT_MULTIPLIER).coerceAtMost(pageWidthPt)
+            val availableWidthPt = (pageWidthPt - positionPx.x).coerceAtLeast(minBoxWidthPt)
+            val boxWidthPt = min(note.maxWidthRatio * pageWidthPt, availableWidthPt)
+                .coerceAtLeast(minBoxWidthPt)
+                .coerceAtMost(pageWidthPt)
+            val renderX = positionPx.x.coerceIn(0.0f, (pageWidthPt - boxWidthPt).coerceAtLeast(0.0f))
+            val renderY = positionPx.y.coerceIn(0.0f, pageHeightPt)
+            val layoutWidthPx = boxWidthPt.roundToInt().coerceAtLeast(1)
+
+            val targetLineHeightPt = fontSizePt * TEXT_LINE_HEIGHT_MULTIPLIER
+            val lineSpacingAddPt = if (intrinsicLineHeightPt.isFinite() && intrinsicLineHeightPt > 0.0f) {
+                targetLineHeightPt - intrinsicLineHeightPt
+            } else {
+                0.0f
+            }
+
+            return TextNoteLayoutSpec(
+                renderX = renderX,
+                renderY = renderY,
+                fontSizePt = fontSizePt,
+                boxWidthPt = boxWidthPt,
+                layoutWidthPx = layoutWidthPx,
+                targetLineHeightPt = targetLineHeightPt,
+                lineSpacingAddPt = lineSpacingAddPt,
+                lineSpacingMultiplier = 1.0f
+            )
+        }
 
         /**
          * Combines [colorArgb] with [opacity] (optionally capped by [maxOpacity], e.g. `0.35f` for

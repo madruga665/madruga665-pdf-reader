@@ -850,14 +850,9 @@ class SqlitePdfDocumentStore(
     private fun upsertFavoriteFolderRow(conn: SqliteConnection, folder: FavoriteFolder) {
         conn.execSQL(
             """
-            INSERT INTO ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS} (
+            INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS} (
                 tree_uri, display_name, path_summary, pinned_timestamp, cached_file_count
             ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(tree_uri) DO UPDATE SET
-                display_name = excluded.display_name,
-                path_summary = excluded.path_summary,
-                pinned_timestamp = excluded.pinned_timestamp,
-                cached_file_count = excluded.cached_file_count
             """.trimIndent(),
             arrayOf(
                 folder.treeUri,
@@ -908,9 +903,8 @@ class SqlitePdfDocumentStore(
     private fun upsertAppSetting(conn: SqliteConnection, key: String, value: String) {
         conn.execSQL(
             """
-            INSERT INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
+            INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
             VALUES (?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """.trimIndent(),
             arrayOf(key, value)
         )

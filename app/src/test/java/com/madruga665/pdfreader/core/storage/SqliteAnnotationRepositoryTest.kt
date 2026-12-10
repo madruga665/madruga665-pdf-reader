@@ -11,16 +11,21 @@ import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
+import com.madruga665.pdfreader.core.database.SqliteConnection
+import com.madruga665.pdfreader.core.database.SqliteCursor
+import com.madruga665.pdfreader.core.database.SqliteDriver
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class SqliteAnnotationRepositoryTest {
 
@@ -339,6 +344,100 @@ class SqliteAnnotationRepositoryTest {
             assertEquals(emptyMap<Int, List<PdfAnnotation>>(), awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `upserts annotations and tool preferences cleanly without SQLite 3_24 ON CONFLICT syntax`() = runTest {
+        val executedSql = mutableListOf<String>()
+        val dbFile = tempFolder.newFile("compat_annotations.db")
+        val recordingDriver = SqlRecordingDriver(JdbcSqliteDriver(dbFile), executedSql)
+        SqliteAppDatabase(recordingDriver).use { compatDb ->
+            val compatStore = SqlitePdfDocumentStore(compatDb)
+            val compatRepo = SqliteAnnotationRepository(compatDb)
+
+            val doc = compatStore.registerOrOpenDocument("content://pdf/compat.pdf", "compat.pdf", 8, 1000L)
+            val initial = sampleLine("ann-compat", doc.id, pageIndex = 1, zOrder = 0, createdAt = 1000L)
+            compatRepo.upsertAnnotation(initial)
+
+            val updated = initial.copy(
+                pageIndex = 2,
+                colorArgb = AnnotationPalette.PEN_BLUE,
+                zOrder = 3,
+                updatedAt = 2500L
+            )
+            compatRepo.upsertAnnotation(updated)
+
+            val loaded = compatRepo.getAnnotationsForDocument(doc.id)
+            assertEquals(mapOf(2 to listOf(updated)), loaded)
+            assertEquals(listOf(updated), compatRepo.getAllAnnotationsSnapshot())
+
+            val prefs1 = AnnotationToolPreferences.default()
+                .withColor(AnnotationTool.PEN, AnnotationPalette.STUDY_GREEN)
+            val prefs2 = prefs1.withFontSize(AnnotationTool.TEXT, 0.052f)
+            compatRepo.saveToolPreferences(prefs1)
+            compatRepo.saveToolPreferences(prefs2)
+            assertEquals(prefs2, compatRepo.getToolPreferences())
+        }
+
+        assertTrue(executedSql.isNotEmpty())
+        assertTrue(
+            "Found SQLite 3.24+ ON CONFLICT syntax incompatible with API 26-29",
+            executedSql.none { it.contains("ON CONFLICT", ignoreCase = true) }
+        )
+    }
+
+    @Test
+    fun `SqliteAnnotationRepository source file contains no ON CONFLICT SQL clauses`() {
+        val sourceFile = listOf(
+            File("src/main/java/com/madruga665/pdfreader/core/storage/SqliteAnnotationRepository.kt"),
+            File("app/src/main/java/com/madruga665/pdfreader/core/storage/SqliteAnnotationRepository.kt")
+        ).firstOrNull { it.exists() }
+        assertTrue("Expected SqliteAnnotationRepository.kt to exist", sourceFile != null)
+        val content = sourceFile!!.readText()
+        assertFalse(
+            "SqliteAnnotationRepository.kt must not contain ON CONFLICT for minSdk 26 compatibility",
+            content.contains("ON CONFLICT", ignoreCase = true)
+        )
+    }
+
+    private class SqlRecordingDriver(
+        private val delegate: SqliteDriver,
+        private val executedSql: MutableList<String>
+    ) : SqliteDriver {
+        override suspend fun <T> withConnection(readOnly: Boolean, block: (SqliteConnection) -> T): T =
+            delegate.withConnection(readOnly) { conn -> block(RecordingConnection(conn, executedSql)) }
+
+        override suspend fun exportDatabaseFileTo(destinationFile: File): Result<Unit> =
+            delegate.exportDatabaseFileTo(destinationFile)
+
+        override suspend fun <T> withReadOnlyExternalDatabase(
+            sourceFile: File,
+            block: (SqliteConnection) -> T
+        ): Result<T> = delegate.withReadOnlyExternalDatabase(sourceFile) { conn ->
+            block(RecordingConnection(conn, executedSql))
+        }
+
+        override fun close() = delegate.close()
+    }
+
+    private class RecordingConnection(
+        private val delegate: SqliteConnection,
+        private val executedSql: MutableList<String>
+    ) : SqliteConnection {
+        override fun execSQL(sql: String, bindArgs: Array<Any?>) {
+            executedSql.add(sql)
+            delegate.execSQL(sql, bindArgs)
+        }
+
+        override fun rawQuery(sql: String, selectionArgs: Array<String?>): SqliteCursor {
+            executedSql.add(sql)
+            return delegate.rawQuery(sql, selectionArgs)
+        }
+
+        override fun <T> inTransaction(exclusive: Boolean, block: (SqliteConnection) -> T): T =
+            delegate.inTransaction(exclusive) { tx -> block(RecordingConnection(tx, executedSql)) }
+
+        override fun close() = delegate.close()
     }
 
     private fun sampleLine(

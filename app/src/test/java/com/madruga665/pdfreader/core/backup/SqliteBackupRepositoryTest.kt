@@ -10,8 +10,12 @@ import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -341,6 +345,62 @@ class SqliteBackupRepositoryTest {
             assertEquals(0, replaceV1Result.summary.annotationsCount)
             assertTrue(annRepoB.getAllAnnotationsSnapshot().isEmpty())
         }
+    }
+
+    @Test
+    fun `exportBackup and restoreBackup rethrow CancellationException instead of swallowing it`() = runTest {
+        val cancellingGateway = object : BackupFileGateway {
+            override suspend fun writeFileToUri(uriString: String, sourceFile: File): Result<Unit> {
+                throw CancellationException("export cancelled")
+            }
+
+            override suspend fun copyUriToTempFile(
+                uriString: String,
+                destinationFile: File,
+                maxBytes: Long
+            ): Result<Unit> {
+                throw CancellationException("preview cancelled")
+            }
+        }
+        val exportRepo = SqliteBackupRepository(
+            database = database,
+            documentStore = store,
+            validator = SqliteBackupValidator(database),
+            fileGateway = cancellingGateway,
+            stagingDirectory = stagingDir,
+            appVersion = "1.0.0"
+        )
+
+        var exportThrown: CancellationException? = null
+        try {
+            exportRepo.exportBackup("content://saf/cancel.db")
+        } catch (e: CancellationException) {
+            exportThrown = e
+        }
+        assertEquals("export cancelled", exportThrown?.message)
+        assertTrue(stagingDir.listFiles().orEmpty().isEmpty())
+
+        val cancellingStore = mockk<PdfDocumentStore>(relaxed = true)
+        coEvery { cancellingStore.getAllDocumentsSnapshot() } throws CancellationException("restore cancelled")
+        val restoreRepo = SqliteBackupRepository(
+            database = database,
+            documentStore = cancellingStore,
+            validator = SqliteBackupValidator(database),
+            fileGateway = gateway,
+            stagingDirectory = stagingDir,
+            appVersion = "1.0.0"
+        )
+
+        var restoreThrown: CancellationException? = null
+        try {
+            restoreRepo.restoreBackup(
+                payload = BackupPayload(exportedAt = 1000L, appVersion = "1.0.0"),
+                mode = RestoreMode.REPLACE
+            )
+        } catch (e: CancellationException) {
+            restoreThrown = e
+        }
+        assertEquals("restore cancelled", restoreThrown?.message)
     }
 
     private class FakeBackupFileGateway(

@@ -118,8 +118,11 @@ object AnnotationGeometry {
         pageAspectRatio: Float
     ): NormalizedRect {
         val safeAspect = sanitizeAspectRatio(pageAspectRatio)
-        val availableWidth = (1.0f - note.position.x).coerceAtLeast(0.05f)
-        val maxBoxWidth = min(note.maxWidthRatio, availableWidth)
+        val left = note.position.x.coerceIn(0.0f, 1.0f)
+        val top = note.position.y.coerceIn(0.0f, 1.0f)
+        val availableWidth = (1.0f - left).coerceAtLeast(0.05f)
+        val maxBoxWidth = min(note.maxWidthRatio, availableWidth).coerceAtLeast(0.0f)
+        val minWidth = (note.fontSizeRatio * 2.0f).coerceIn(0.0f, maxBoxWidth)
 
         val avgCharWidth = (note.fontSizeRatio * AVERAGE_CHAR_WIDTH_FACTOR).coerceAtLeast(0.004f)
         val padX = note.fontSizeRatio * TEXT_BOX_HORIZONTAL_PADDING_FACTOR
@@ -142,7 +145,7 @@ object AnnotationGeometry {
         totalLines = totalLines.coerceAtLeast(1)
 
         val estimatedWidth = (longestLineChars * avgCharWidth + padX * 2f)
-            .coerceIn(note.fontSizeRatio * 2.0f, maxBoxWidth)
+            .coerceIn(minWidth, maxBoxWidth)
 
         // fontSizeRatio is relative to pageWidth; multiplying by aspectRatio (width/height)
         // converts width-relative height into height-normalized coordinates.
@@ -150,8 +153,6 @@ object AnnotationGeometry {
         val padY = note.fontSizeRatio * TEXT_BOX_VERTICAL_PADDING_FACTOR * safeAspect
         val estimatedHeight = (totalLines * lineHeightNormY + padY * 2f).coerceAtLeast(lineHeightNormY)
 
-        val left = note.position.x.coerceIn(0.0f, 1.0f)
-        val top = note.position.y.coerceIn(0.0f, 1.0f)
         val right = (left + estimatedWidth).coerceIn(left, 1.0f)
         val bottom = (top + estimatedHeight).coerceIn(top, 1.0f)
 

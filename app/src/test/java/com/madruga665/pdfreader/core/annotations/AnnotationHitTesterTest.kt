@@ -367,6 +367,41 @@ class AnnotationHitTesterTest {
         assertNull(none)
     }
 
+    @Test
+    fun `hit-testing TextNote near right margin works without crashing for all font presets`() {
+        val rightEdgeXs = listOf(0.90f, 0.95f, 0.99f, 1.0f)
+        for (preset in AnnotationPalette.TEXT_FONT_SIZE_PRESETS) {
+            for (x in rightEdgeXs) {
+                val note = PdfAnnotation.TextNote(
+                    id = "note-${preset.label}-$x",
+                    documentId = "doc-1",
+                    pageIndex = 0,
+                    position = NormalizedPoint(x, 0.40f),
+                    text = "Nota na margem ${preset.label}",
+                    colorArgb = AnnotationPalette.INK_BLACK,
+                    fontSizeRatio = preset.ratio,
+                    maxWidthRatio = AnnotationConstraints.DEFAULT_TEXT_MAX_WIDTH_RATIO,
+                    zOrder = 1,
+                    createdAt = 100L,
+                    updatedAt = 100L
+                )
+
+                val anchor = NormalizedPoint(x, 0.40f)
+                assertTrue(
+                    "Expected eraser hit at anchor for preset=${preset.label}, x=$x",
+                    AnnotationHitTester.isHit(note, anchor, portraitAspect)
+                )
+                val found = AnnotationHitTester.findTopmostTextNoteAt(
+                    annotations = listOf(note),
+                    point = anchor,
+                    pageAspectRatio = portraitAspect
+                )
+                assertNotNull("Expected topmost text note hit for preset=${preset.label}, x=$x", found)
+                assertEquals(note.id, found!!.id)
+            }
+        }
+    }
+
     private fun strokeAnnotation(
         id: String,
         kind: StrokeKind,

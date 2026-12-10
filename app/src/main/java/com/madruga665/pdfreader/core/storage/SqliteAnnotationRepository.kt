@@ -135,9 +135,8 @@ class SqliteAnnotationRepository(
         database.withConnection { conn ->
             conn.execSQL(
                 """
-                INSERT INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
+                INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
                 VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """.trimIndent(),
                 arrayOf(PdfReaderDatabaseSchema.SETTING_ANNOTATION_TOOL_PREFS, encoded)
             )
@@ -198,20 +197,9 @@ class SqliteAnnotationRepository(
             val payloadJson = AnnotationPayloadCodec.encodePayload(annotation)
             conn.execSQL(
                 """
-                INSERT INTO ${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS} (
+                INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS} (
                     $ANNOTATION_COLUMNS
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    document_id = excluded.document_id,
-                    page_index = excluded.page_index,
-                    annotation_type = excluded.annotation_type,
-                    color_argb = excluded.color_argb,
-                    stroke_width_ratio = excluded.stroke_width_ratio,
-                    opacity = excluded.opacity,
-                    payload_json = excluded.payload_json,
-                    z_order = excluded.z_order,
-                    created_at = excluded.created_at,
-                    updated_at = excluded.updated_at
                 """.trimIndent(),
                 arrayOf(
                     annotation.id,

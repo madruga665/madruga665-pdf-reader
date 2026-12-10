@@ -1,9 +1,14 @@
 package com.madruga665.pdfreader.core.annotations
 
 import android.graphics.Canvas
+import android.text.Layout
+import android.text.StaticLayout
 import com.madruga665.pdfreader.core.backup.BackupFileGateway
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.slot
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +25,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidAnnotatedPdfExporterTest {
@@ -452,6 +458,168 @@ class AndroidAnnotatedPdfExporterTest {
         verify(exactly = 1) { canvas.drawPath(any(), any()) }
         verify(exactly = 1) { canvas.drawRect(any(), any(), any(), any(), any()) }
         verify(exactly = 1) { canvas.drawOval(any(), any()) }
+    }
+
+    @Test
+    fun `AndroidCanvasAnnotationRenderer computes exact 1_15x lineHeight and prevents right-margin 1-char collapse`() {
+        val pageWidthPt = 595.0f
+        val pageHeightPt = 842.0f
+
+        // Multiline note in page interior with realistic Roboto intrinsic metric (~1.172 * fontSize)
+        val interiorNote = PdfAnnotation.TextNote(
+            id = "text-multiline",
+            documentId = "doc-1",
+            pageIndex = 0,
+            position = NormalizedPoint(0.20f, 0.25f),
+            text = "Linha 1 da anotação\nLinha 2 com conteúdo mais longo\nLinha 3",
+            colorArgb = AnnotationPalette.INK_BLACK,
+            fontSizeRatio = 0.028f,
+            maxWidthRatio = 0.45f,
+            zOrder = 0,
+            createdAt = 100L,
+            updatedAt = 100L
+        )
+        val expectedFontPt = 0.028f * pageWidthPt
+        val robotoIntrinsicPt = expectedFontPt * 1.172f
+        val interiorSpec = AndroidCanvasAnnotationRenderer.computeTextNoteLayoutSpec(
+            note = interiorNote,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            intrinsicLineHeightPt = robotoIntrinsicPt
+        )
+
+        assertEquals(0.20f * pageWidthPt, interiorSpec.renderX, 0.01f)
+        assertEquals(0.25f * pageHeightPt, interiorSpec.renderY, 0.01f)
+        assertEquals(0.45f * pageWidthPt, interiorSpec.boxWidthPt, 0.01f)
+        assertEquals(1.0f, interiorSpec.lineSpacingMultiplier, 0.0001f)
+        assertEquals(expectedFontPt * 1.15f, interiorSpec.targetLineHeightPt, 0.01f)
+        assertEquals(
+            expectedFontPt * 1.15f,
+            robotoIntrinsicPt * interiorSpec.lineSpacingMultiplier + interiorSpec.lineSpacingAddPt,
+            0.001f
+        )
+
+        // Compact font metric (< 1.15x) yields positive spacingAdd hitting exact 1.15x target
+        val compactIntrinsicPt = expectedFontPt * 1.05f
+        val compactSpec = AndroidCanvasAnnotationRenderer.computeTextNoteLayoutSpec(
+            note = interiorNote,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            intrinsicLineHeightPt = compactIntrinsicPt
+        )
+        assertTrue(compactSpec.lineSpacingAddPt > 0.0f)
+        assertEquals(
+            expectedFontPt * 1.15f,
+            compactIntrinsicPt * compactSpec.lineSpacingMultiplier + compactSpec.lineSpacingAddPt,
+            0.001f
+        )
+
+        // Right-margin notes across all presets maintain >= 2 * fontSizePt width and stay inside page bounds
+        for (preset in AnnotationPalette.TEXT_FONT_SIZE_PRESETS) {
+            for (x in listOf(0.90f, 0.95f, 0.98f, 1.0f)) {
+                val edgeNote = interiorNote.copy(
+                    id = "edge-${preset.label}-$x",
+                    position = NormalizedPoint(x, 0.40f),
+                    fontSizeRatio = preset.ratio
+                )
+                val fontPt = preset.ratio * pageWidthPt
+                val edgeSpec = AndroidCanvasAnnotationRenderer.computeTextNoteLayoutSpec(
+                    note = edgeNote,
+                    pageWidthPt = pageWidthPt,
+                    pageHeightPt = pageHeightPt,
+                    intrinsicLineHeightPt = fontPt * 1.172f
+                )
+                val expectedMinWidth = minOf(fontPt * 2.0f, pageWidthPt)
+                assertTrue(
+                    "Expected boxWidth >= 2*fontSize for preset=${preset.label}, x=$x",
+                    edgeSpec.boxWidthPt >= expectedMinWidth - 0.01f
+                )
+                assertTrue("renderX must be >= 0", edgeSpec.renderX >= 0.0f)
+                assertTrue(
+                    "Box must fit inside pageWidthPt for preset=${preset.label}, x=$x",
+                    edgeSpec.renderX + edgeSpec.boxWidthPt <= pageWidthPt + 0.01f
+                )
+                assertEquals(edgeSpec.boxWidthPt.roundToInt().coerceAtLeast(1), edgeSpec.layoutWidthPx)
+                assertTrue("layoutWidthPx must prevent 1-char collapse", edgeSpec.layoutWidthPx >= (fontPt * 2.0f).toInt())
+            }
+        }
+    }
+
+    @Test
+    fun `AndroidCanvasAnnotationRenderer renders multiline and right-edge TextNote onto StaticLayout with aligned spacing`() {
+        val pageWidthPt = 595.0f
+        val pageHeightPt = 842.0f
+        val note = PdfAnnotation.TextNote(
+            id = "text-edge-render",
+            documentId = "doc-1",
+            pageIndex = 0,
+            position = NormalizedPoint(0.98f, 0.50f),
+            text = "Nota multilinha\nna borda direita",
+            colorArgb = AnnotationPalette.PEN_BLUE,
+            fontSizeRatio = 0.038f, // G preset (~22.61pt, min box width ~45.22pt)
+            maxWidthRatio = 0.45f,
+            zOrder = 0,
+            createdAt = 100L,
+            updatedAt = 100L
+        )
+        val fontSizePt = 0.038f * pageWidthPt
+        val intrinsicHeightPt = fontSizePt * 1.172f
+        val expectedSpec = AndroidCanvasAnnotationRenderer.computeTextNoteLayoutSpec(
+            note = note,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            intrinsicLineHeightPt = intrinsicHeightPt
+        )
+
+        mockkStatic(StaticLayout.Builder::class)
+        try {
+            val builder = mockk<StaticLayout.Builder>()
+            val staticLayout = mockk<StaticLayout>(relaxed = true)
+            val widthSlot = slot<Int>()
+            val spacingAddSlot = slot<Float>()
+            val spacingMultSlot = slot<Float>()
+            val includePadSlot = slot<Boolean>()
+
+            every {
+                StaticLayout.Builder.obtain(
+                    note.text,
+                    0,
+                    note.text.length,
+                    any(),
+                    capture(widthSlot)
+                )
+            } returns builder
+            every { builder.setAlignment(Layout.Alignment.ALIGN_NORMAL) } returns builder
+            every { builder.setLineSpacing(capture(spacingAddSlot), capture(spacingMultSlot)) } returns builder
+            every { builder.setIncludePad(capture(includePadSlot)) } returns builder
+            every { builder.build() } returns staticLayout
+
+            val canvas = mockk<Canvas>(relaxed = true)
+            every { canvas.save() } returns 3
+
+            val renderer = AndroidCanvasAnnotationRenderer { intrinsicHeightPt }
+            renderer.renderPageAnnotations(
+                canvas = canvas,
+                annotations = listOf(note),
+                pageWidthPt = pageWidthPt,
+                pageHeightPt = pageHeightPt
+            )
+
+            assertEquals(expectedSpec.layoutWidthPx, widthSlot.captured)
+            assertEquals(expectedSpec.lineSpacingAddPt, spacingAddSlot.captured, 0.001f)
+            assertEquals(1.0f, spacingMultSlot.captured, 0.0001f)
+            assertFalse(includePadSlot.captured)
+            assertEquals(
+                fontSizePt * 1.15f,
+                intrinsicHeightPt * spacingMultSlot.captured + spacingAddSlot.captured,
+                0.001f
+            )
+
+            verify(exactly = 1) { canvas.translate(expectedSpec.renderX, expectedSpec.renderY) }
+            verify(exactly = 1) { staticLayout.draw(canvas) }
+        } finally {
+            unmockkStatic(StaticLayout.Builder::class)
+        }
     }
 
     private fun validRequest(): AnnotatedPdfExportRequest = AnnotatedPdfExportRequest(

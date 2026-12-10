@@ -3,6 +3,9 @@ package com.madruga665.pdfreader.core.storage
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
+import com.madruga665.pdfreader.core.database.SqliteConnection
+import com.madruga665.pdfreader.core.database.SqliteCursor
+import com.madruga665.pdfreader.core.database.SqliteDriver
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
@@ -21,6 +24,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.UUID
 
 class SqlitePdfDocumentStoreTest {
@@ -362,5 +366,110 @@ class SqlitePdfDocumentStoreTest {
         } finally {
             gatedDb.close()
         }
+    }
+
+    @Test
+    fun `upserts favorite folders and app settings cleanly without SQLite 3_24 ON CONFLICT syntax`() = runTest {
+        val executedSql = mutableListOf<String>()
+        val dbFile = tempFolder.newFile("compat_store.db")
+        val recordingDriver = SqlRecordingDriver(JdbcSqliteDriver(dbFile), executedSql)
+        SqliteAppDatabase(recordingDriver).use { compatDb ->
+            val compatStore = SqlitePdfDocumentStore(compatDb)
+
+            val folderV1 = FavoriteFolder(
+                treeUri = "content://tree/study",
+                displayName = "Study",
+                pathSummary = "primary:Study",
+                pinnedTimestamp = 1000L,
+                cachedFileCount = 2
+            )
+            val folderV2 = folderV1.copy(
+                displayName = "Study Updated",
+                pathSummary = "primary:Study/2026",
+                pinnedTimestamp = 2000L,
+                cachedFileCount = 7
+            )
+            compatStore.upsertFavoriteFolder(folderV1)
+            compatStore.upsertFavoriteFolder(folderV2)
+
+            val folders = compatStore.getFavoriteFoldersSnapshot()
+            assertEquals(1, folders.size)
+            assertEquals(folderV2, folders.single())
+
+            compatStore.setAppSetting("custom_key", "v1")
+            compatStore.setAppSetting("custom_key", "v2")
+            assertEquals("v2", compatStore.getAppSetting("custom_key"))
+
+            compatStore.setGlobalDefaultSpeed(120.0f)
+            compatStore.setGlobalDefaultSpeed(175.0f)
+            assertEquals(175.0f, compatStore.getGlobalDefaultSpeed().first(), 0.001f)
+        }
+
+        assertTrue(executedSql.isNotEmpty())
+        assertTrue(
+            "Found SQLite 3.24+ ON CONFLICT syntax incompatible with API 26-29",
+            executedSql.none { it.contains("ON CONFLICT", ignoreCase = true) }
+        )
+        assertTrue(
+            "pdf_documents must never use INSERT OR REPLACE so ON DELETE CASCADE is preserved",
+            executedSql.none { sql ->
+                sql.contains("INSERT OR REPLACE", ignoreCase = true) &&
+                    sql.contains(PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS, ignoreCase = true)
+            }
+        )
+    }
+
+    @Test
+    fun `SqlitePdfDocumentStore source file contains no ON CONFLICT SQL clauses`() {
+        val sourceFile = listOf(
+            File("src/main/java/com/madruga665/pdfreader/core/storage/SqlitePdfDocumentStore.kt"),
+            File("app/src/main/java/com/madruga665/pdfreader/core/storage/SqlitePdfDocumentStore.kt")
+        ).firstOrNull { it.exists() }
+        assertTrue("Expected SqlitePdfDocumentStore.kt to exist", sourceFile != null)
+        val content = sourceFile!!.readText()
+        assertFalse(
+            "SqlitePdfDocumentStore.kt must not contain ON CONFLICT for minSdk 26 compatibility",
+            content.contains("ON CONFLICT", ignoreCase = true)
+        )
+    }
+
+    private class SqlRecordingDriver(
+        private val delegate: SqliteDriver,
+        private val executedSql: MutableList<String>
+    ) : SqliteDriver {
+        override suspend fun <T> withConnection(readOnly: Boolean, block: (SqliteConnection) -> T): T =
+            delegate.withConnection(readOnly) { conn -> block(RecordingConnection(conn, executedSql)) }
+
+        override suspend fun exportDatabaseFileTo(destinationFile: File): Result<Unit> =
+            delegate.exportDatabaseFileTo(destinationFile)
+
+        override suspend fun <T> withReadOnlyExternalDatabase(
+            sourceFile: File,
+            block: (SqliteConnection) -> T
+        ): Result<T> = delegate.withReadOnlyExternalDatabase(sourceFile) { conn ->
+            block(RecordingConnection(conn, executedSql))
+        }
+
+        override fun close() = delegate.close()
+    }
+
+    private class RecordingConnection(
+        private val delegate: SqliteConnection,
+        private val executedSql: MutableList<String>
+    ) : SqliteConnection {
+        override fun execSQL(sql: String, bindArgs: Array<Any?>) {
+            executedSql.add(sql)
+            delegate.execSQL(sql, bindArgs)
+        }
+
+        override fun rawQuery(sql: String, selectionArgs: Array<String?>): SqliteCursor {
+            executedSql.add(sql)
+            return delegate.rawQuery(sql, selectionArgs)
+        }
+
+        override fun <T> inTransaction(exclusive: Boolean, block: (SqliteConnection) -> T): T =
+            delegate.inTransaction(exclusive) { tx -> block(RecordingConnection(tx, executedSql)) }
+
+        override fun close() = delegate.close()
     }
 }
