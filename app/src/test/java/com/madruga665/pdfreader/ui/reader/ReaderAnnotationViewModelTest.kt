@@ -619,6 +619,83 @@ class ReaderAnnotationViewModelTest {
     }
 
     @Test
+    fun annotationPersistenceQueue_survivesTransientIoExceptionAndPersistsSubsequentMutations() = runTest {
+        openStubDocument()
+
+        annotationRepository.startedOperations.clear()
+        annotationRepository.executedOperations.clear()
+        annotationRepository.nextUpsertError = IOException("Falha transitória de E/S no SQLite")
+
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.1f, 0.1f)))
+        )
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.2f)))
+        )
+        viewModel.onIntent(ReaderIntent.SelectAnnotationColor(AnnotationPalette.STUDY_GREEN))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf("upsert:ann-1", "upsert:ann-2", "savePrefs"),
+            annotationRepository.startedOperations
+        )
+        assertEquals(
+            listOf("upsert:ann-2", "savePrefs"),
+            annotationRepository.executedOperations
+        )
+        assertFalse(annotationRepository.storedById.containsKey("ann-1"))
+        assertTrue(annotationRepository.storedById.containsKey("ann-2"))
+        assertEquals(
+            AnnotationPalette.STUDY_GREEN,
+            annotationRepository.toolPreferences.forTool(AnnotationTool.PEN).colorArgb
+        )
+        assertEquals(
+            listOf("ann-1", "ann-2"),
+            viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id }
+        )
+    }
+
+    @Test
+    fun retryLoadDocument_awaitsAnnotationPersistenceBarrierForReadYourWrites() = runTest {
+        openStubDocument(docId = "doc-uuid-1")
+
+        annotationRepository.startedOperations.clear()
+        annotationRepository.executedOperations.clear()
+        annotationRepository.upsertDelayMs = 200L
+        annotationRepository.savePreferencesDelayMs = 150L
+
+        // Enqueue slow annotation + preference mutations and immediately trigger RetryLoadDocument
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.3f)))
+        )
+        viewModel.onIntent(ReaderIntent.SelectAnnotationColor(AnnotationPalette.REVIEW_RED))
+        viewModel.onIntent(ReaderIntent.RetryLoadDocument)
+
+        // Mid-flight: reads MUST stay blocked behind the FIFO barrier until queued writes finish
+        testDispatcher.scheduler.advanceTimeBy(50L)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.viewState.value.isLoading)
+        assertEquals(listOf("upsert:ann-1"), annotationRepository.startedOperations)
+        assertTrue(annotationRepository.executedOperations.isEmpty())
+
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(viewModel.viewState.value.isLoading)
+        assertEquals(
+            listOf("upsert:ann-1", "savePrefs", "getPrefs", "getAnnotations:doc-uuid-1"),
+            annotationRepository.executedOperations
+        )
+        assertEquals(
+            listOf("ann-1"),
+            viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id }
+        )
+        assertEquals(
+            AnnotationPalette.REVIEW_RED,
+            viewModel.viewState.value.annotations.toolPreferences.forTool(AnnotationTool.PEN).colorArgb
+        )
+    }
+
+    @Test
     fun undoRedo_synchronizesSqliteAndClearsRedoOnNewMutation() = runTest {
         openStubDocument()
 
@@ -1002,6 +1079,7 @@ class ReaderAnnotationViewModelTest {
         var deleteDelayMs: Long = 0L
         var deletePageDelayMs: Long = 0L
         var savePreferencesDelayMs: Long = 0L
+        var nextUpsertError: Throwable? = null
         var toolPreferences: AnnotationToolPreferences = AnnotationToolPreferences.default()
         var savePreferencesCallCount: Int = 0
         private val updates = MutableStateFlow(0L)
@@ -1014,8 +1092,13 @@ class ReaderAnnotationViewModelTest {
         override fun observeAnnotationsForDocument(documentId: String): Flow<Map<Int, List<PdfAnnotation>>> =
             updates.map { groupedFor(documentId) }
 
-        override suspend fun getAnnotationsForDocument(documentId: String): Map<Int, List<PdfAnnotation>> =
-            groupedFor(documentId)
+        override suspend fun getAnnotationsForDocument(documentId: String): Map<Int, List<PdfAnnotation>> {
+            val tag = "getAnnotations:$documentId"
+            startedOperations.add(tag)
+            val result = groupedFor(documentId)
+            executedOperations.add(tag)
+            return result
+        }
 
         override suspend fun getAllAnnotationsSnapshot(): List<PdfAnnotation> =
             storedById.values.toList()
@@ -1024,6 +1107,11 @@ class ReaderAnnotationViewModelTest {
             val tag = "upsert:${annotation.id}"
             startedOperations.add(tag)
             if (upsertDelayMs > 0L) delay(upsertDelayMs)
+            val error = nextUpsertError
+            if (error != null) {
+                nextUpsertError = null
+                throw error
+            }
             storedById[annotation.id] = annotation
             executedOperations.add(tag)
             updates.value++
@@ -1062,7 +1150,12 @@ class ReaderAnnotationViewModelTest {
             return removed
         }
 
-        override suspend fun getToolPreferences(): AnnotationToolPreferences = toolPreferences
+        override suspend fun getToolPreferences(): AnnotationToolPreferences {
+            startedOperations.add("getPrefs")
+            val result = toolPreferences
+            executedOperations.add("getPrefs")
+            return result
+        }
 
         override suspend fun saveToolPreferences(preferences: AnnotationToolPreferences) {
             startedOperations.add("savePrefs")

@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -352,6 +353,67 @@ class HomeViewModelTest {
             assertTrue(toast.isLong)
             assertTrue(toast.message.contains("Mesclar"))
             assertTrue(toast.message.contains("5 anotações"))
+        }
+    }
+
+    @Test
+    fun backupToasts_useSingularLabelWhenExactlyOneAnnotation() = runTest {
+        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
+        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
+            exportedAt = 1764100000000L,
+            appVersion = "1.0.0",
+            globalDefaultSpeedPxPerSec = 120f
+        )
+        val summary = com.madruga665.pdfreader.core.backup.BackupSummary(
+            exportedAt = 1764100000000L,
+            appVersion = "1.0.0",
+            globalDefaultSpeedPxPerSec = 120f,
+            sessionsCount = 2,
+            customSpeedsCount = 1,
+            recentsCount = 2,
+            favoriteFoldersCount = 1,
+            annotationsCount = 1
+        )
+        val exportUri = mockk<Uri>(relaxed = true)
+        every { exportUri.toString() } returns "content://backup/single_export.db"
+        val restoreUri = mockk<Uri>(relaxed = true)
+        every { restoreUri.toString() } returns "content://backup/single_restore.db"
+
+        coEvery { backupRepo.exportBackup("content://backup/single_export.db") } returns
+            Result.success(com.madruga665.pdfreader.core.backup.BackupExportResult(summary))
+        coEvery { backupRepo.previewBackup("content://backup/single_restore.db") } returns
+            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, summary)
+        coEvery {
+            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
+        } returns Result.success(
+            com.madruga665.pdfreader.core.backup.BackupRestoreResult(
+                mode = com.madruga665.pdfreader.core.backup.RestoreMode.MERGE,
+                summary = summary
+            )
+        )
+
+        val vm = HomeViewModel(
+            recentsRepository = recentsRepository,
+            favoriteFoldersRepository = favoriteFoldersRepository,
+            backupRepository = backupRepo
+        )
+
+        vm.sideEffects.test {
+            vm.onIntent(HomeIntent.ExportBackupToUri(exportUri))
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val exportToast = awaitItem() as HomeSideEffect.ShowToast
+            assertTrue(exportToast.message.contains("1 anotação"))
+            assertFalse(exportToast.message.contains("1 anotações"))
+
+            vm.onIntent(HomeIntent.InspectBackupUri(restoreUri))
+            testDispatcher.scheduler.advanceUntilIdle()
+            vm.onIntent(HomeIntent.ConfirmRestore)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val restoreToast = awaitItem() as HomeSideEffect.ShowToast
+            assertTrue(restoreToast.message.contains("1 anotação"))
+            assertFalse(restoreToast.message.contains("1 anotações"))
         }
     }
 

@@ -29,6 +29,7 @@ import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import com.madruga665.pdfreader.core.storage.ReadingSessionStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class ReaderViewModel(
     val repository: PdfDocumentRepository,
@@ -66,14 +68,15 @@ class ReaderViewModel(
     private val annotationHistory = AnnotationHistoryManager()
     private val pendingErasedAnnotations = mutableListOf<PdfAnnotation>()
     private val annotationPersistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val annotationPersistenceJob: Job?
 
     private var autoHideOverlayJob: Job? = null
     private var exportAnnotatedPdfJob: Job? = null
-    private var exportGeneration: Long = 0L
+    private val exportGeneration = AtomicLong(0L)
     private var lastLoadedUri: Uri? = null
 
     init {
-        if (annotationRepository != null) {
+        annotationPersistenceJob = if (annotationRepository != null) {
             viewModelScope.launch(annotationPersistenceDispatcher) {
                 for (operation in annotationPersistenceQueue) {
                     runCatchingNonCancellable {
@@ -81,6 +84,8 @@ class ReaderViewModel(
                     }
                 }
             }
+        } else {
+            null
         }
 
         viewModelScope.launch {
@@ -174,7 +179,7 @@ class ReaderViewModel(
 
     private fun openDocument(uri: Uri) {
         lastLoadedUri = uri
-        exportGeneration++
+        exportGeneration.incrementAndGet()
         val activeExport = exportAnnotatedPdfJob
         exportAnnotatedPdfJob = null
         activeExport?.cancel()
@@ -269,6 +274,7 @@ class ReaderViewModel(
 
                     autoScrollEngine.setVelocity(initialSpeed)
 
+                    awaitAnnotationPersistenceBarrier()
                     val loadedToolPreferences = loadToolPreferencesSafely()
                     val loadedAnnotations = loadAnnotationsSafely(resolvedActiveDocumentId)
 
@@ -968,7 +974,7 @@ class ReaderViewModel(
             annotationsByPage = state.annotations.annotationsByPage
         )
 
-        val generation = ++exportGeneration
+        val generation = exportGeneration.incrementAndGet()
         val job = viewModelScope.launch {
             _viewState.update { current ->
                 current.copy(
@@ -982,7 +988,7 @@ class ReaderViewModel(
             try {
                 val result = try {
                     exporter.exportAnnotatedPdf(request) { fraction ->
-                        if (exportGeneration == generation) {
+                        if (exportGeneration.get() == generation) {
                             val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0.0f, 1.0f) else 0.0f
                             _viewState.update { current ->
                                 current.copy(
@@ -1019,7 +1025,7 @@ class ReaderViewModel(
                     }
                 )
             } finally {
-                if (exportGeneration == generation) {
+                if (exportGeneration.get() == generation) {
                     exportAnnotatedPdfJob = null
                     _viewState.update { current ->
                         current.copy(
@@ -1032,7 +1038,7 @@ class ReaderViewModel(
                 }
             }
         }
-        if (exportGeneration == generation && job.isActive) {
+        if (exportGeneration.get() == generation && job.isActive) {
             exportAnnotatedPdfJob = job
         }
     }
@@ -1041,6 +1047,22 @@ class ReaderViewModel(
         val repo = annotationRepository ?: return
         annotationPersistenceQueue.trySend {
             operation(repo)
+        }
+    }
+
+    private suspend fun awaitAnnotationPersistenceBarrier() {
+        val workerJob = annotationPersistenceJob ?: return
+        if (!workerJob.isActive) return
+        val barrier = CompletableDeferred<Unit>()
+        val completionHandle = workerJob.invokeOnCompletion {
+            barrier.complete(Unit)
+        }
+        try {
+            if (annotationPersistenceQueue.trySend { barrier.complete(Unit) }.isSuccess) {
+                barrier.await()
+            }
+        } finally {
+            completionHandle.dispose()
         }
     }
 
@@ -1303,7 +1325,7 @@ class ReaderViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        exportGeneration++
+        exportGeneration.incrementAndGet()
         exportAnnotatedPdfJob?.cancel()
         exportAnnotatedPdfJob = null
         annotationPersistenceQueue.close()
