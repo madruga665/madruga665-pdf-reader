@@ -1,5 +1,6 @@
 package com.madruga665.pdfreader.core.storage
 
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
@@ -12,18 +13,24 @@ import com.madruga665.pdfreader.core.model.SpeedPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 class SqlitePdfDocumentStore(
     private val database: SqliteAppDatabase,
     private val uuidGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val awaitReady: suspend () -> Unit = {}
+    private val awaitReady: suspend () -> Unit = {},
+    private val annotationChangeSignal: MutableStateFlow<Long>? = null
 ) : PdfDocumentStore {
 
     private val changeSignal = MutableStateFlow(0L)
 
     private fun notifyChanged() {
-        changeSignal.value = changeSignal.value + 1L
+        changeSignal.update { it + 1L }
+    }
+
+    private fun notifyAnnotationsChanged() {
+        annotationChangeSignal?.update { it + 1L }
     }
 
     override fun observeRecents(limit: Int): Flow<List<PdfDocumentRecord>> =
@@ -58,6 +65,13 @@ class SqlitePdfDocumentStore(
                     ORDER BY last_accessed_at DESC
                 """.trimIndent()
             )
+        }
+    }
+
+    override suspend fun getAllAnnotationsSnapshot(): List<PdfAnnotation> {
+        awaitReady()
+        return database.withConnection(readOnly = true) { conn ->
+            SqliteAnnotationRepository.queryAllAnnotations(conn)
         }
     }
 
@@ -272,6 +286,7 @@ class SqlitePdfDocumentStore(
         val safePageCount = PdfDocumentRecord.sanitizePageCount(newPageCount)
         val safeNow = PdfDocumentRecord.sanitizeTimestamp(nowMillis)
 
+        var deletedConflictingDocument = false
         val result = runCatching {
             database.withConnection { conn ->
                 conn.inTransaction { tx ->
@@ -295,6 +310,7 @@ class SqlitePdfDocumentStore(
                             "DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS} WHERE id = ?",
                             arrayOf(conflicting.id)
                         )
+                        deletedConflictingDocument = true
                     }
 
                     val adjustedPage = DocumentRelinkPolicy.adjustPageIndexForNewPageCount(
@@ -351,6 +367,9 @@ class SqlitePdfDocumentStore(
         }
         if (result.isSuccess) {
             notifyChanged()
+            if (deletedConflictingDocument) {
+                notifyAnnotationsChanged()
+            }
         }
         return result
     }
@@ -359,7 +378,7 @@ class SqlitePdfDocumentStore(
         if (documentIdOrUri.isBlank()) return
         awaitReady()
         val now = System.currentTimeMillis()
-        database.withConnection { conn ->
+        val deletedDocument = database.withConnection { conn ->
             conn.inTransaction { tx ->
                 val record = querySingleDocument(
                     conn = tx,
@@ -370,13 +389,14 @@ class SqlitePdfDocumentStore(
                         LIMIT 1
                     """.trimIndent(),
                     args = arrayOf(documentIdOrUri, documentIdOrUri)
-                ) ?: return@inTransaction
+                ) ?: return@inTransaction false
 
                 if (deleteIfUnavailable && !record.isAvailable) {
                     tx.execSQL(
                         "DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS} WHERE id = ?",
                         arrayOf(record.id)
                     )
+                    true
                 } else {
                     tx.execSQL(
                         """
@@ -386,10 +406,14 @@ class SqlitePdfDocumentStore(
                         """.trimIndent(),
                         arrayOf(now, record.id)
                     )
+                    false
                 }
             }
         }
         notifyChanged()
+        if (deletedDocument) {
+            notifyAnnotationsChanged()
+        }
     }
 
     override suspend fun clearAllRecents() {
@@ -407,6 +431,7 @@ class SqlitePdfDocumentStore(
             }
         }
         notifyChanged()
+        notifyAnnotationsChanged()
     }
 
     // Intentionally bypasses awaitReady() so LegacyDataStoreMigrator can check migration state without deadlock.
@@ -548,17 +573,21 @@ class SqlitePdfDocumentStore(
         globalDefaultSpeedPxPerSec: Float,
         documents: List<PdfDocumentRecord>,
         favoriteFolders: List<FavoriteFolder>,
-        nowMillis: Long
+        nowMillis: Long,
+        annotations: List<PdfAnnotation>
     ) {
         awaitReady()
         val safeGlobalSpeed = PdfDocumentRecord.sanitizeSpeed(globalDefaultSpeedPxPerSec)
         val deduplicatedDocs = deduplicateDocuments(documents)
+        val validDocumentIds = deduplicatedDocs.mapTo(HashSet()) { it.id }
         val deduplicatedFolders = favoriteFolders
             .distinctBy { it.treeUri }
             .sortedByDescending { it.pinnedTimestamp }
+        val deduplicatedAnnotations = deduplicateAnnotations(annotations, validDocumentIds)
 
         database.withConnection { conn ->
             conn.inTransaction { tx ->
+                tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS}")
 
@@ -568,6 +597,10 @@ class SqlitePdfDocumentStore(
 
                 for (folder in deduplicatedFolders) {
                     upsertFavoriteFolderRow(tx, folder)
+                }
+
+                for (annotation in deduplicatedAnnotations) {
+                    SqliteAnnotationRepository.upsertAnnotationRow(tx, annotation)
                 }
 
                 upsertAppSetting(
@@ -584,6 +617,7 @@ class SqlitePdfDocumentStore(
             }
         }
         notifyChanged()
+        notifyAnnotationsChanged()
     }
 
     // --- ReadingSessionStore compatibility methods ---
@@ -816,14 +850,9 @@ class SqlitePdfDocumentStore(
     private fun upsertFavoriteFolderRow(conn: SqliteConnection, folder: FavoriteFolder) {
         conn.execSQL(
             """
-            INSERT INTO ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS} (
+            INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS} (
                 tree_uri, display_name, path_summary, pinned_timestamp, cached_file_count
             ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(tree_uri) DO UPDATE SET
-                display_name = excluded.display_name,
-                path_summary = excluded.path_summary,
-                pinned_timestamp = excluded.pinned_timestamp,
-                cached_file_count = excluded.cached_file_count
             """.trimIndent(),
             arrayOf(
                 folder.treeUri,
@@ -874,9 +903,8 @@ class SqlitePdfDocumentStore(
     private fun upsertAppSetting(conn: SqliteConnection, key: String, value: String) {
         conn.execSQL(
             """
-            INSERT INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
+            INSERT OR REPLACE INTO ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} (key, value)
             VALUES (?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """.trimIndent(),
             arrayOf(key, value)
         )
@@ -946,6 +974,30 @@ class SqlitePdfDocumentStore(
             byUri[raw.documentUri] = raw.copy(id = safeId)
         }
         return byUri.values.toList()
+    }
+
+    private fun deduplicateAnnotations(
+        annotations: List<PdfAnnotation>,
+        validDocumentIds: Set<String>
+    ): List<PdfAnnotation> {
+        if (annotations.isEmpty() || validDocumentIds.isEmpty()) return emptyList()
+        val byId = LinkedHashMap<String, PdfAnnotation>()
+        for (annotation in annotations) {
+            if (annotation.documentId !in validDocumentIds) continue
+            val existing = byId[annotation.id]
+            if (existing == null || annotation.updatedAt > existing.updatedAt) {
+                byId[annotation.id] = annotation
+            }
+        }
+        return byId.values.sortedWith(
+            compareBy<PdfAnnotation>(
+                { it.documentId },
+                { it.pageIndex },
+                { it.zOrder },
+                { it.createdAt },
+                { it.id }
+            )
+        )
     }
 
     companion object {

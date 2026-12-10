@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -123,5 +124,37 @@ class AndroidSafBackupFileGatewayTest {
 
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun writeFileToUri_rethrowsCancellationException() = runTest(testDispatcher) {
+        val source = tempFolder.newFile("export_cancel.db").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        every { contentResolver.openOutputStream(mockUri, "wt") } throws CancellationException("write cancelled")
+
+        var thrown: CancellationException? = null
+        try {
+            gateway.writeFileToUri("content://backup/cancel.db", source)
+        } catch (e: CancellationException) {
+            thrown = e
+        }
+
+        assertTrue(thrown != null)
+        assertTrue(thrown?.message == "write cancelled")
+    }
+
+    @Test
+    fun copyUriToTempFile_rethrowsCancellationException() = runTest(testDispatcher) {
+        every { contentResolver.openInputStream(mockUri) } throws CancellationException("copy cancelled")
+        val dest = tempFolder.newFile("cancel_dest.db")
+
+        var thrown: CancellationException? = null
+        try {
+            gateway.copyUriToTempFile("content://backup/cancel.db", dest)
+        } catch (e: CancellationException) {
+            thrown = e
+        }
+
+        assertTrue(thrown != null)
+        assertTrue(thrown?.message == "copy cancelled")
     }
 }

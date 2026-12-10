@@ -4,6 +4,7 @@ import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.firstOrNull
 import java.io.File
 import java.time.Instant
@@ -34,6 +35,8 @@ class SqliteBackupRepository(
             fileGateway.writeFileToUri(targetUri, stagingFile).getOrThrow()
 
             Result.success(BackupExportResult(summary = payload.toSummary()))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -50,6 +53,9 @@ class SqliteBackupRepository(
                 maxBytes = BackupFileGateway.MAX_BACKUP_BYTES
             )
             val copyError = copyResult.exceptionOrNull()
+            if (copyError is CancellationException) {
+                throw copyError
+            }
             if (copyError != null) {
                 return BackupParseResult.Failure(
                     reason = BackupErrorReason.IO_ERROR,
@@ -71,7 +77,7 @@ class SqliteBackupRepository(
     override suspend fun restoreBackup(
         payload: BackupPayload,
         mode: RestoreMode
-    ): Result<BackupRestoreResult> = runCatching {
+    ): Result<BackupRestoreResult> = try {
         val now = clock()
         val localPayload = captureLocalPayload(now)
         val merged = BackupMerger.merge(
@@ -83,12 +89,19 @@ class SqliteBackupRepository(
             globalDefaultSpeedPxPerSec = merged.globalDefaultSpeedPxPerSec,
             documents = merged.documents,
             favoriteFolders = merged.favoriteFolders,
-            nowMillis = now
+            nowMillis = now,
+            annotations = merged.annotations
         )
-        BackupRestoreResult(
-            mode = mode,
-            summary = merged.toSummary()
+        Result.success(
+            BackupRestoreResult(
+                mode = mode,
+                summary = merged.toSummary()
+            )
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     private suspend fun captureLocalPayload(exportedAt: Long): BackupPayload {
@@ -96,13 +109,15 @@ class SqliteBackupRepository(
             ?: SpeedPreset.MEDIUM.speedPxPerSec
         val documents = documentStore.getAllDocumentsSnapshot()
         val folders = documentStore.getFavoriteFoldersSnapshot()
+        val annotations = documentStore.getAllAnnotationsSnapshot()
         return BackupPayload(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
             exportedAt = exportedAt,
             appVersion = appVersion,
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
-            favoriteFolders = folders
+            favoriteFolders = folders,
+            annotations = annotations
         )
     }
 

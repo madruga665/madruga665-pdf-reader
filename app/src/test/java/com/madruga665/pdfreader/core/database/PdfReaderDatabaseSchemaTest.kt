@@ -14,7 +14,7 @@ class PdfReaderDatabaseSchemaTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `creates all required tables indices and sets user_version to 1`() = runTest {
+    fun `creates all required tables indices and sets user_version to 2`() = runTest {
         val dbFile = tempFolder.newFile("schema_test.db")
         JdbcSqliteDriver(dbFile).use { driver ->
             driver.withConnection { conn ->
@@ -22,6 +22,7 @@ class PdfReaderDatabaseSchemaTest {
                     assertTrue(cursor.moveToNext())
                     cursor.getInt(0)
                 }
+                assertEquals(2, PdfReaderDatabaseSchema.SCHEMA_VERSION)
                 assertEquals(PdfReaderDatabaseSchema.SCHEMA_VERSION, userVersion)
 
                 val tables = mutableSetOf<String>()
@@ -31,6 +32,15 @@ class PdfReaderDatabaseSchemaTest {
                     }
                 }
                 assertTrue(tables.containsAll(PdfReaderDatabaseSchema.REQUIRED_TABLES))
+                assertTrue(tables.contains(PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS))
+
+                val annotationColumns = mutableSetOf<String>()
+                conn.rawQuery("PRAGMA table_info(${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS})").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        annotationColumns.add(cursor.getString(1))
+                    }
+                }
+                assertTrue(annotationColumns.containsAll(PdfReaderDatabaseSchema.REQUIRED_PDF_ANNOTATIONS_COLUMNS))
 
                 val indices = mutableSetOf<String>()
                 conn.rawQuery("SELECT name FROM sqlite_master WHERE type = 'index'").use { cursor ->
@@ -41,6 +51,8 @@ class PdfReaderDatabaseSchemaTest {
                 assertTrue(indices.contains("idx_pdf_documents_recents"))
                 assertTrue(indices.contains("idx_pdf_documents_file_name"))
                 assertTrue(indices.contains("idx_favorite_folders_pinned"))
+                assertTrue(indices.contains("idx_pdf_annotations_doc_page"))
+                assertTrue(indices.contains("idx_pdf_annotations_doc"))
             }
         }
     }
@@ -137,6 +149,206 @@ class PdfReaderDatabaseSchemaTest {
                     cursor.getInt(0)
                 }
                 assertEquals(0, count)
+            }
+        }
+    }
+
+    @Test
+    fun `enforces check constraints on pdf_annotations columns`() = runTest {
+        val dbFile = tempFolder.newFile("annotations_check_constraints.db")
+        JdbcSqliteDriver(dbFile).use { driver ->
+            driver.withConnection { conn ->
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('doc-1', 'content://doc/check.pdf', 'check.pdf', 5, 0, 0.0, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+                    """.trimIndent()
+                )
+
+                val invalidStatements = listOf(
+                    // page_index < 0
+                    """INSERT INTO pdf_annotations VALUES ('a1', 'doc-1', -1, 'PEN', -16777216, 0.005, 1.0, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // invalid annotation_type
+                    """INSERT INTO pdf_annotations VALUES ('a2', 'doc-1', 0, 'INVALID', -16777216, 0.005, 1.0, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // stroke_width_ratio == 0.0 (must be > 0.0)
+                    """INSERT INTO pdf_annotations VALUES ('a3', 'doc-1', 0, 'PEN', -16777216, 0.0, 1.0, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // stroke_width_ratio > 0.15
+                    """INSERT INTO pdf_annotations VALUES ('a4', 'doc-1', 0, 'PEN', -16777216, 0.20, 1.0, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // opacity == 0.0 (must be > 0.0)
+                    """INSERT INTO pdf_annotations VALUES ('a5', 'doc-1', 0, 'HIGHLIGHTER', -16777216, 0.028, 0.0, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // opacity > 1.0
+                    """INSERT INTO pdf_annotations VALUES ('a6', 'doc-1', 0, 'HIGHLIGHTER', -16777216, 0.028, 1.2, '{"points":[[0.1,0.1]]}', 0, 1000, 1000)""",
+                    // z_order < 0
+                    """INSERT INTO pdf_annotations VALUES ('a7', 'doc-1', 0, 'PEN', -16777216, 0.005, 1.0, '{"points":[[0.1,0.1]]}', -1, 1000, 1000)"""
+                )
+
+                invalidStatements.forEach { sql ->
+                    try {
+                        conn.execSQL(sql)
+                        fail("Expected CHECK constraint failure for SQL: $sql")
+                    } catch (expected: Exception) {
+                        assertTrue(expected.message?.contains("CHECK", ignoreCase = true) == true)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `enforces foreign key ON DELETE CASCADE when deleting pdf_documents row`() = runTest {
+        val dbFile = tempFolder.newFile("annotations_cascade.db")
+        JdbcSqliteDriver(dbFile).use { driver ->
+            driver.withConnection { conn ->
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('doc-1', 'content://doc/one.pdf', 'one.pdf', 3, 0, 0.0, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('doc-2', 'content://doc/two.pdf', 'two.pdf', 3, 0, 0.0, 1.0, 90.0, NULL, 2000, 1, 1, 2000, 2000)
+                    """.trimIndent()
+                )
+
+                // Orphan insert must fail FK constraint
+                try {
+                    conn.execSQL(
+                        """INSERT INTO pdf_annotations VALUES ('orphan', 'missing-doc', 0, 'PEN', -16777216, 0.005, 1.0, '{"points":[[0.2,0.2]]}', 0, 1000, 1000)"""
+                    )
+                    fail("Expected FOREIGN KEY constraint violation for unknown document_id")
+                } catch (expected: Exception) {
+                    assertTrue(expected.message?.contains("FOREIGN KEY", ignoreCase = true) == true)
+                }
+
+                conn.execSQL(
+                    """INSERT INTO pdf_annotations VALUES ('a1', 'doc-1', 0, 'PEN', -16777216, 0.005, 1.0, '{"points":[[0.2,0.2]]}', 0, 1000, 1000)"""
+                )
+                conn.execSQL(
+                    """INSERT INTO pdf_annotations VALUES ('a2', 'doc-1', 1, 'TEXT', -16777216, 0.005, 1.0, '{"position":[0.1,0.2],"text":"ok","fontSizeRatio":0.028,"maxWidthRatio":0.45}', 1, 1001, 1001)"""
+                )
+                conn.execSQL(
+                    """INSERT INTO pdf_annotations VALUES ('b1', 'doc-2', 0, 'LINE', -65536, 0.005, 1.0, '{"start":[0.1,0.1],"end":[0.9,0.9]}', 0, 1002, 1002)"""
+                )
+
+                conn.execSQL("DELETE FROM pdf_documents WHERE id = ?", arrayOf("doc-1"))
+
+                val doc1Count = conn.rawQuery(
+                    "SELECT COUNT(*) FROM pdf_annotations WHERE document_id = ?",
+                    arrayOf("doc-1")
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+                val doc2Count = conn.rawQuery(
+                    "SELECT COUNT(*) FROM pdf_annotations WHERE document_id = ?",
+                    arrayOf("doc-2")
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+
+                assertEquals(0, doc1Count)
+                assertEquals(1, doc2Count)
+            }
+        }
+    }
+
+    @Test
+    fun `migrates v1 database to v2 non-destructively preserving all existing rows`() = runTest {
+        val dbFile = tempFolder.newFile("migrate_v1_to_v2.db")
+        JdbcSqliteDriver(dbFile, initializeSchema = false).use { driver ->
+            driver.withConnection { conn ->
+                // Bootstrap a pure v1 schema without pdf_annotations
+                PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql ->
+                    conn.execSQL(sql)
+                }
+                conn.execSQL("PRAGMA user_version = 1")
+
+                // Seed pre-existing v1 data across all 3 tables
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('v1-doc-id', 'content://doc/v1.pdf', 'v1.pdf', 20, 7, 0.35, 1.5, 140.0, 165.0, 5000, 1, 1, 1000, 5000)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    """
+                    INSERT INTO favorite_folders (
+                        tree_uri, display_name, path_summary, pinned_timestamp, cached_file_count
+                    ) VALUES ('content://tree/study', 'Study', 'primary:Study', 4000, 12)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?)",
+                    arrayOf(PdfReaderDatabaseSchema.SETTING_GLOBAL_DEFAULT_SPEED, "125.0")
+                )
+
+                // Run v1 -> v2 migration
+                PdfReaderDatabaseSchema.migrateSchema(conn, oldVersion = 1, newVersion = 2)
+
+                // Running migration again must be idempotent
+                PdfReaderDatabaseSchema.migrateSchema(conn, oldVersion = 1, newVersion = 2)
+
+                val userVersion = conn.rawQuery("PRAGMA user_version").use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+                assertEquals(2, userVersion)
+
+                // Verify all v1 data was preserved intact
+                conn.rawQuery(
+                    "SELECT id, document_uri, file_name, current_page_index, custom_default_speed_px_per_sec FROM pdf_documents"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    assertEquals("v1-doc-id", cursor.getString(0))
+                    assertEquals("content://doc/v1.pdf", cursor.getString(1))
+                    assertEquals("v1.pdf", cursor.getString(2))
+                    assertEquals(7, cursor.getInt(3))
+                    assertEquals(165.0f, cursor.getFloatOrNull(4) ?: 0f, 0.001f)
+                }
+
+                val foldersCount = conn.rawQuery("SELECT COUNT(*) FROM favorite_folders").use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+                assertEquals(1, foldersCount)
+
+                val globalSpeed = conn.rawQuery(
+                    "SELECT value FROM app_settings WHERE key = ?",
+                    arrayOf(PdfReaderDatabaseSchema.SETTING_GLOBAL_DEFAULT_SPEED)
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getString(0)
+                }
+                assertEquals("125.0", globalSpeed)
+
+                // Verify pdf_annotations table and indices exist and accept inserts linked to v1-doc-id
+                conn.execSQL(
+                    """INSERT INTO pdf_annotations VALUES ('migrated-ann', 'v1-doc-id', 3, 'ARROW', -23296, 0.005, 1.0, '{"start":[0.1,0.2],"end":[0.7,0.8]}', 0, 6000, 6000)"""
+                )
+                val annCount = conn.rawQuery("SELECT COUNT(*) FROM pdf_annotations").use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+                assertEquals(1, annCount)
             }
         }
     }

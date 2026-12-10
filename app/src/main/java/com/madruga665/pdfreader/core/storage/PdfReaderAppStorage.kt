@@ -1,7 +1,11 @@
 package com.madruga665.pdfreader.core.storage
 
 import android.content.Context
+import com.madruga665.pdfreader.core.annotations.AndroidAnnotatedPdfExporter
+import com.madruga665.pdfreader.core.annotations.AnnotatedPdfExporter
+import com.madruga665.pdfreader.core.annotations.AnnotationRepository
 import com.madruga665.pdfreader.core.backup.AndroidSafBackupFileGateway
+import com.madruga665.pdfreader.core.backup.BackupFileGateway
 import com.madruga665.pdfreader.core.backup.BackupRepository
 import com.madruga665.pdfreader.core.backup.SqliteBackupRepository
 import com.madruga665.pdfreader.core.backup.SqliteBackupValidator
@@ -16,11 +20,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
  * Process-scoped holder for the local SQLite database, stores, repositories,
- * and one-time asynchronous legacy DataStore migration gate.
+ * offline annotated PDF exporter, and one-time asynchronous legacy DataStore migration gate.
  *
  * Keeps the SQLite connection alive across Activity recreation/configuration
  * changes while ensuring UI queries suspend until initial migration completes
@@ -31,11 +36,25 @@ class PdfReaderAppStorage private constructor(
 ) {
     private val migrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val migrationReady = CompletableDeferred<Unit>()
+    private val safFileGateway: BackupFileGateway = AndroidSafBackupFileGateway(appContext)
+
+    private val annotationChangeSignal = MutableStateFlow(0L)
 
     val appDatabase: SqliteAppDatabase = SqliteAppDatabase.createAndroid(appContext)
     val documentStore: PdfDocumentStore = SqlitePdfDocumentStore(
         database = appDatabase,
-        awaitReady = { migrationReady.await() }
+        awaitReady = { migrationReady.await() },
+        annotationChangeSignal = annotationChangeSignal
+    )
+    val annotationRepository: AnnotationRepository = SqliteAnnotationRepository(
+        database = appDatabase,
+        awaitReady = { migrationReady.await() },
+        changeSignal = annotationChangeSignal
+    )
+    val annotatedPdfExporter: AnnotatedPdfExporter = AndroidAnnotatedPdfExporter(
+        context = appContext,
+        fileGateway = safFileGateway,
+        stagingDirectory = appContext.cacheDir
     )
     val recentsRepository: RecentsRepository = SqliteRecentsRepository(documentStore)
     val favoriteFoldersRepository: FavoriteFoldersRepository =
@@ -55,7 +74,7 @@ class PdfReaderAppStorage private constructor(
             database = appDatabase,
             documentStore = documentStore,
             validator = SqliteBackupValidator(appDatabase),
-            fileGateway = AndroidSafBackupFileGateway(appContext),
+            fileGateway = safFileGateway,
             stagingDirectory = appContext.cacheDir,
             appVersion = appVersion
         )

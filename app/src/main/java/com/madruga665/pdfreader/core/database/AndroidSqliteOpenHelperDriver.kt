@@ -37,8 +37,11 @@ class AndroidSqliteOpenHelperDriver(
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Schema v1 initial release; future upgrades will run versioned migrations here.
-            PdfReaderDatabaseSchema.createSchema(AndroidSqliteConnection(db))
+            PdfReaderDatabaseSchema.migrateSchema(
+                connection = AndroidSqliteConnection(db),
+                oldVersion = oldVersion,
+                newVersion = newVersion
+            )
         }
     }.apply {
         setWriteAheadLoggingEnabled(false)

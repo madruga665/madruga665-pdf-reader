@@ -2,27 +2,34 @@ package com.madruga665.pdfreader.core.database
 
 object PdfReaderDatabaseSchema {
     const val DATABASE_NAME = "pdf_reader.db"
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
 
     const val TABLE_PDF_DOCUMENTS = "pdf_documents"
     const val TABLE_FAVORITE_FOLDERS = "favorite_folders"
     const val TABLE_APP_SETTINGS = "app_settings"
+    const val TABLE_PDF_ANNOTATIONS = "pdf_annotations"
 
     const val SETTING_GLOBAL_DEFAULT_SPEED = "global_default_speed"
     const val SETTING_DATASTORE_MIGRATION_COMPLETED = "datastore_migration_completed"
     const val SETTING_DATASTORE_MIGRATION_AT = "datastore_migration_at"
     const val SETTING_APP_VERSION = "app_version"
     const val SETTING_LAST_BACKUP_EXPORTED_AT = "last_backup_exported_at"
+    const val SETTING_ANNOTATION_TOOL_PREFS = "annotation_tool_prefs"
 
     const val MIGRATION_COMPLETED_VALUE = "1"
 
     val SQLITE_MAGIC_HEADER: ByteArray = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
-    val REQUIRED_TABLES: Set<String> = setOf(
+    val REQUIRED_V1_TABLES: Set<String> = setOf(
         TABLE_PDF_DOCUMENTS,
         TABLE_FAVORITE_FOLDERS,
         TABLE_APP_SETTINGS
     )
+
+    val REQUIRED_TABLES: Set<String> = REQUIRED_V1_TABLES + TABLE_PDF_ANNOTATIONS
+
+    fun requiredTablesForVersion(schemaVersion: Int): Set<String> =
+        if (schemaVersion >= 2) REQUIRED_TABLES else REQUIRED_V1_TABLES
 
     val REQUIRED_PDF_DOCUMENTS_COLUMNS: Set<String> = setOf(
         "id",
@@ -54,7 +61,21 @@ object PdfReaderDatabaseSchema {
         "value"
     )
 
-    val DDL_STATEMENTS: List<String> = listOf(
+    val REQUIRED_PDF_ANNOTATIONS_COLUMNS: Set<String> = setOf(
+        "id",
+        "document_id",
+        "page_index",
+        "annotation_type",
+        "color_argb",
+        "stroke_width_ratio",
+        "opacity",
+        "payload_json",
+        "z_order",
+        "created_at",
+        "updated_at"
+    )
+
+    val V1_DDL_STATEMENTS: List<String> = listOf(
         """
         CREATE TABLE IF NOT EXISTS $TABLE_PDF_DOCUMENTS (
             id TEXT PRIMARY KEY NOT NULL,
@@ -102,10 +123,64 @@ object PdfReaderDatabaseSchema {
         """.trimIndent()
     )
 
+    val V2_DDL_STATEMENTS: List<String> = listOf(
+        """
+        CREATE TABLE IF NOT EXISTS $TABLE_PDF_ANNOTATIONS (
+            id TEXT PRIMARY KEY NOT NULL,
+            document_id TEXT NOT NULL,
+            page_index INTEGER NOT NULL CHECK (page_index >= 0),
+            annotation_type TEXT NOT NULL CHECK (
+                annotation_type IN ('PEN', 'HIGHLIGHTER', 'LINE', 'ARROW', 'RECTANGLE', 'ELLIPSE', 'TEXT')
+            ),
+            color_argb INTEGER NOT NULL,
+            stroke_width_ratio REAL NOT NULL CHECK (stroke_width_ratio > 0.0 AND stroke_width_ratio <= 0.15),
+            opacity REAL NOT NULL DEFAULT 1.0 CHECK (opacity > 0.0 AND opacity <= 1.0),
+            payload_json TEXT NOT NULL,
+            z_order INTEGER NOT NULL DEFAULT 0 CHECK (z_order >= 0),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY (document_id) REFERENCES $TABLE_PDF_DOCUMENTS(id) ON DELETE CASCADE
+        )
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_pdf_annotations_doc_page
+            ON $TABLE_PDF_ANNOTATIONS (document_id, page_index, z_order ASC, created_at ASC)
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_pdf_annotations_doc
+            ON $TABLE_PDF_ANNOTATIONS (document_id)
+        """.trimIndent()
+    )
+
+    val DDL_STATEMENTS: List<String> = V1_DDL_STATEMENTS + V2_DDL_STATEMENTS
+
     fun createSchema(connection: SqliteConnection) {
         DDL_STATEMENTS.forEach { sql ->
             connection.execSQL(sql)
         }
         connection.execSQL("PRAGMA user_version = $SCHEMA_VERSION")
+    }
+
+    fun migrateSchema(
+        connection: SqliteConnection,
+        oldVersion: Int,
+        newVersion: Int = SCHEMA_VERSION
+    ) {
+        val targetVersion = newVersion.coerceAtMost(SCHEMA_VERSION)
+        connection.inTransaction { tx ->
+            if (oldVersion < 1 && targetVersion >= 1) {
+                V1_DDL_STATEMENTS.forEach { sql ->
+                    tx.execSQL(sql)
+                }
+            }
+            if (oldVersion < 2 && targetVersion >= 2) {
+                V2_DDL_STATEMENTS.forEach { sql ->
+                    tx.execSQL(sql)
+                }
+            }
+            if (targetVersion > 0) {
+                tx.execSQL("PRAGMA user_version = $targetVersion")
+            }
+        }
     }
 }

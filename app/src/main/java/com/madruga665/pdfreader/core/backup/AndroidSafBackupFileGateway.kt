@@ -2,6 +2,7 @@ package com.madruga665.pdfreader.core.backup
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,6 +30,8 @@ class AndroidSafBackupFileGateway(
                 val uri = Uri.parse(uriString)
                 val outputStream = try {
                     context.contentResolver.openOutputStream(uri, "wt")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 } ?: context.contentResolver.openOutputStream(uri)
@@ -46,6 +49,8 @@ class AndroidSafBackupFileGateway(
                     }
                 }
                 Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -81,6 +86,8 @@ class AndroidSafBackupFileGateway(
                 }
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

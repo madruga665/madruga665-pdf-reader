@@ -1,11 +1,13 @@
 package com.madruga665.pdfreader.core.backup
 
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
@@ -90,17 +92,23 @@ class SqliteBackupValidator(
                 tables.add(cursor.getString(0))
             }
         }
-        if (!tables.containsAll(PdfReaderDatabaseSchema.REQUIRED_TABLES)) {
+        val requiredTables = PdfReaderDatabaseSchema.requiredTablesForVersion(userVersion)
+        if (!tables.containsAll(requiredTables)) {
             return BackupParseResult.Failure(
                 reason = BackupErrorReason.INVALID_STRUCTURE,
                 message = "O arquivo SQLite selecionado não possui as tabelas esperadas do PDF Reader."
             )
         }
 
-        if (!hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS, PdfReaderDatabaseSchema.REQUIRED_PDF_DOCUMENTS_COLUMNS) ||
-            !hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS, PdfReaderDatabaseSchema.REQUIRED_FAVORITE_FOLDERS_COLUMNS) ||
-            !hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_APP_SETTINGS, PdfReaderDatabaseSchema.REQUIRED_APP_SETTINGS_COLUMNS)
-        ) {
+        val hasV1Columns = hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS, PdfReaderDatabaseSchema.REQUIRED_PDF_DOCUMENTS_COLUMNS) &&
+            hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS, PdfReaderDatabaseSchema.REQUIRED_FAVORITE_FOLDERS_COLUMNS) &&
+            hasRequiredColumns(conn, PdfReaderDatabaseSchema.TABLE_APP_SETTINGS, PdfReaderDatabaseSchema.REQUIRED_APP_SETTINGS_COLUMNS)
+        val hasV2Columns = userVersion < 2 || hasRequiredColumns(
+            conn,
+            PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS,
+            PdfReaderDatabaseSchema.REQUIRED_PDF_ANNOTATIONS_COLUMNS
+        )
+        if (!hasV1Columns || !hasV2Columns) {
             return BackupParseResult.Failure(
                 reason = BackupErrorReason.INVALID_STRUCTURE,
                 message = "O arquivo SQLite selecionado possui estrutura incompatível."
@@ -121,6 +129,11 @@ class SqliteBackupValidator(
 
         val documents = readDocuments(conn)
         val folders = readFavoriteFolders(conn)
+        val annotations: List<PdfAnnotation> = if (userVersion >= 2) {
+            SqliteAnnotationRepository.queryAllAnnotations(conn)
+        } else {
+            emptyList()
+        }
 
         val payload = BackupPayload(
             schemaVersion = userVersion,
@@ -128,7 +141,8 @@ class SqliteBackupValidator(
             appVersion = appVersion,
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
-            favoriteFolders = folders
+            favoriteFolders = folders,
+            annotations = annotations
         )
         return BackupParseResult.Success(payload = payload, summary = payload.toSummary())
     }

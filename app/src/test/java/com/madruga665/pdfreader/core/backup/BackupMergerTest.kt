@@ -1,5 +1,10 @@
 package com.madruga665.pdfreader.core.backup
 
+import com.madruga665.pdfreader.core.annotations.AnnotationPalette
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.annotations.ShapeKind
+import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import org.junit.Assert.assertEquals
@@ -341,4 +346,201 @@ class BackupMergerTest {
         assertEquals(180f, doc.customDefaultSpeedPxPerSec ?: 0f, 0.001f)
         assertTrue(doc.isInRecents)
     }
+
+    @Test
+    fun replaceMode_replacesAnnotationsFiltersOrphansAndDeduplicatesById() {
+        val localDoc = PdfDocumentRecord.createSanitized(
+            id = "local-doc",
+            documentUri = "content://pdf/local",
+            fileName = "local.pdf",
+            pageCount = 5,
+            lastAccessedAt = 1000L
+        )
+        val incomingDoc = PdfDocumentRecord.createSanitized(
+            id = "inc-doc",
+            documentUri = "content://pdf/inc",
+            fileName = "inc.pdf",
+            pageCount = 5,
+            lastAccessedAt = 2000L
+        )
+        val localAnn = sampleNote("local-ann", "local-doc", text = "Local", updatedAt = 1000L)
+        val incAnnOlder = sampleNote("dup-ann", "inc-doc", text = "Older", updatedAt = 2000L)
+        val incAnnNewer = sampleNote("dup-ann", "inc-doc", text = "Newer", updatedAt = 3000L)
+        val orphanAnn = sampleNote("orphan-ann", "missing-doc", text = "Orphan", updatedAt = 4000L)
+
+        val local = BackupPayload(
+            exportedAt = 1000L,
+            appVersion = "1.0.0",
+            documents = listOf(localDoc),
+            annotations = listOf(localAnn)
+        )
+        val incoming = BackupPayload(
+            exportedAt = 4000L,
+            appVersion = "1.0.0",
+            documents = listOf(incomingDoc),
+            annotations = listOf(incAnnOlder, incAnnNewer, orphanAnn)
+        )
+
+        val result = BackupMerger.merge(local, incoming, RestoreMode.REPLACE)
+        assertEquals(CURRENT_BACKUP_SCHEMA_VERSION, result.schemaVersion)
+        assertEquals(1, result.annotations.size)
+        val kept = result.annotations.single() as PdfAnnotation.TextNote
+        assertEquals("dup-ann", kept.id)
+        assertEquals("Newer", kept.text)
+        assertEquals("inc-doc", kept.documentId)
+        assertEquals(1, result.toSummary().annotationsCount)
+    }
+
+    @Test
+    fun mergeMode_remapsDocumentIdOnUriCollisionAndDeduplicatesAnnotationsPreferringLocalOnTie() {
+        val localShared = PdfDocumentRecord.createSanitized(
+            id = "id-local-shared",
+            documentUri = "content://pdf/shared",
+            fileName = "shared.pdf",
+            pageCount = 10,
+            lastAccessedAt = 9000L
+        )
+        val incomingShared = PdfDocumentRecord.createSanitized(
+            id = "id-incoming-shared",
+            documentUri = "content://pdf/shared",
+            fileName = "shared.pdf",
+            pageCount = 10,
+            lastAccessedAt = 5000L
+        )
+
+        val localOnlyAnn = sampleStroke("ann-local-only", "id-local-shared", pageIndex = 0, zOrder = 0, updatedAt = 1000L)
+        val tieLocalAnn = sampleNote("ann-tie", "id-local-shared", text = "Local Tie", updatedAt = 5000L)
+        val oldLocalAnn = sampleNote("ann-updated", "id-local-shared", text = "Old Local", updatedAt = 4000L)
+
+        val incomingOnlyAnn = sampleStroke("ann-inc-only", "id-incoming-shared", pageIndex = 1, zOrder = 0, updatedAt = 2000L)
+        val tieIncomingAnn = sampleNote("ann-tie", "id-incoming-shared", text = "Incoming Tie", updatedAt = 5000L)
+        val newerIncomingAnn = sampleNote("ann-updated", "id-incoming-shared", text = "Newer Incoming", updatedAt = 7000L)
+
+        val local = BackupPayload(
+            exportedAt = 9000L,
+            appVersion = "1.0.0",
+            documents = listOf(localShared),
+            annotations = listOf(localOnlyAnn, tieLocalAnn, oldLocalAnn)
+        )
+        val incoming = BackupPayload(
+            exportedAt = 8000L,
+            appVersion = "1.0.0",
+            documents = listOf(incomingShared),
+            annotations = listOf(incomingOnlyAnn, tieIncomingAnn, newerIncomingAnn)
+        )
+
+        val merged = BackupMerger.merge(local, incoming, RestoreMode.MERGE)
+        assertEquals(1, merged.documents.size)
+        val winningDocId = merged.documents.single().id
+        assertEquals("id-local-shared", winningDocId)
+
+        assertEquals(4, merged.annotations.size)
+        assertTrue(merged.annotations.all { it.documentId == winningDocId })
+
+        val byId = merged.annotations.associateBy { it.id }
+        assertTrue("ann-local-only" in byId)
+        assertTrue("ann-inc-only" in byId)
+        assertEquals("Local Tie", (byId["ann-tie"] as PdfAnnotation.TextNote).text)
+        assertEquals("Newer Incoming", (byId["ann-updated"] as PdfAnnotation.TextNote).text)
+    }
+
+    @Test
+    fun mergeMode_crossCollisionRemapsAbsorbedLocalDocumentAnnotationsToWinningId() {
+        val localA = PdfDocumentRecord.createSanitized(
+            id = "A",
+            documentUri = "u1",
+            fileName = "a.pdf",
+            pageCount = 10,
+            lastAccessedAt = 100L
+        )
+        val localB = PdfDocumentRecord.createSanitized(
+            id = "B",
+            documentUri = "u2",
+            fileName = "b.pdf",
+            pageCount = 10,
+            lastAccessedAt = 200L
+        )
+        val incomingA = PdfDocumentRecord.createSanitized(
+            id = "A",
+            documentUri = "u2",
+            fileName = "a_new.pdf",
+            pageCount = 10,
+            lastAccessedAt = 300L
+        )
+
+        val annOnLocalB = sampleNote("ann-b", "B", text = "From B", createdAt = 200L, updatedAt = 200L)
+        val annOnIncA = sampleNote("ann-a", "A", text = "From A", createdAt = 300L, updatedAt = 300L)
+
+        val merged = BackupMerger.merge(
+            local = BackupPayload(exportedAt = 200L, appVersion = "1.0.0", documents = listOf(localA, localB), annotations = listOf(annOnLocalB)),
+            incoming = BackupPayload(exportedAt = 300L, appVersion = "1.0.0", documents = listOf(incomingA), annotations = listOf(annOnIncA)),
+            mode = RestoreMode.MERGE
+        )
+
+        assertEquals(1, merged.documents.size)
+        assertEquals("A", merged.documents.single().id)
+        assertEquals(2, merged.annotations.size)
+        assertTrue(merged.annotations.all { it.documentId == "A" })
+    }
+
+    @Test
+    fun mergeMode_withLegacyV1EmptyAnnotations_preservesLocalAnnotations() {
+        val localDoc = PdfDocumentRecord.createSanitized(
+            id = "local-1",
+            documentUri = "content://pdf/local",
+            fileName = "local.pdf",
+            pageCount = 10,
+            lastAccessedAt = 5000L
+        )
+        val localAnn = sampleNote("ann-1", "local-1", text = "Keep me", updatedAt = 5000L)
+
+        val merged = BackupMerger.merge(
+            local = BackupPayload(exportedAt = 5000L, appVersion = "1.0.0", documents = listOf(localDoc), annotations = listOf(localAnn)),
+            incoming = BackupPayload(schemaVersion = 1, exportedAt = 4000L, appVersion = "1.0.0", documents = emptyList(), annotations = emptyList()),
+            mode = RestoreMode.MERGE
+        )
+
+        assertEquals(listOf(localAnn), merged.annotations)
+    }
+
+    private fun sampleNote(
+        id: String,
+        documentId: String,
+        text: String,
+        pageIndex: Int = 0,
+        zOrder: Int = 0,
+        createdAt: Long = 1000L,
+        updatedAt: Long = createdAt
+    ): PdfAnnotation.TextNote = PdfAnnotation.TextNote(
+        id = id,
+        documentId = documentId,
+        pageIndex = pageIndex,
+        position = NormalizedPoint(0.2f, 0.3f),
+        text = text,
+        colorArgb = AnnotationPalette.INK_BLACK,
+        fontSizeRatio = 0.028f,
+        zOrder = zOrder,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    private fun sampleStroke(
+        id: String,
+        documentId: String,
+        pageIndex: Int = 0,
+        zOrder: Int = 0,
+        createdAt: Long = 1000L,
+        updatedAt: Long = createdAt
+    ): PdfAnnotation.Stroke = PdfAnnotation.Stroke(
+        id = id,
+        documentId = documentId,
+        pageIndex = pageIndex,
+        kind = StrokeKind.PEN,
+        points = listOf(NormalizedPoint(0.1f, 0.2f, 0.5f)),
+        colorArgb = AnnotationPalette.PEN_BLUE,
+        strokeWidthRatio = 0.0045f,
+        zOrder = zOrder,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
 }

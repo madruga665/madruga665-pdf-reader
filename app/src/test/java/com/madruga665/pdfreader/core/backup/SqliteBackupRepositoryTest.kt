@@ -1,11 +1,21 @@
 package com.madruga665.pdfreader.core.backup
 
+import com.madruga665.pdfreader.core.annotations.AnnotationPalette
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.annotations.ShapeKind
+import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.storage.PdfDocumentStore
+import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -226,6 +236,171 @@ class SqliteBackupRepositoryTest {
         assertEquals(3, relinked.currentPageIndex) // min(6, 4 - 1)
         assertEquals(175.0f, relinked.customDefaultSpeedPxPerSec ?: 0f, 0.001f)
         assertEquals(1.5f, relinked.zoomScale, 0.001f)
+    }
+
+    @Test
+    fun `export preview and restore round-trip preserves annotations in REPLACE and MERGE modes`() = runTest {
+        val annRepo = SqliteAnnotationRepository(database)
+        val doc = store.registerOrOpenDocument("content://pdf/annotated.pdf", "annotated.pdf", 12, 1000L)
+        val stroke = PdfAnnotation.Stroke(
+            id = "ann-stroke-1",
+            documentId = doc.id,
+            pageIndex = 0,
+            kind = StrokeKind.HIGHLIGHTER,
+            points = listOf(NormalizedPoint(0.1f, 0.2f), NormalizedPoint(0.6f, 0.2f)),
+            colorArgb = AnnotationPalette.HIGHLIGHT_YELLOW,
+            strokeWidthRatio = 0.028f,
+            opacity = 0.35f,
+            zOrder = 0,
+            createdAt = 1000L,
+            updatedAt = 1000L
+        )
+        val note = PdfAnnotation.TextNote(
+            id = "ann-note-1",
+            documentId = doc.id,
+            pageIndex = 2,
+            position = NormalizedPoint(0.25f, 0.35f),
+            text = "Resumo do capítulo",
+            colorArgb = AnnotationPalette.INK_BLACK,
+            fontSizeRatio = 0.028f,
+            zOrder = 0,
+            createdAt = 1010L,
+            updatedAt = 1010L
+        )
+        annRepo.upsertAnnotations(listOf(stroke, note))
+
+        // Export from local DB
+        val exportResult = repository.exportBackup("content://saf/annotated_backup.db").getOrThrow()
+        assertEquals(2, exportResult.summary.annotationsCount)
+
+        // Preview exported .db file
+        val preview = repository.previewBackup("content://saf/annotated_backup.db")
+        assertTrue(preview is BackupParseResult.Success)
+        val parsed = preview as BackupParseResult.Success
+        assertEquals(2, parsed.summary.annotationsCount)
+        assertEquals(listOf(stroke, note), parsed.payload.annotations)
+
+        // Restore into a second device DB that already has the SAME URI under a different UUID + its own annotation
+        val deviceBFile = tempFolder.newFile("device_b.db")
+        SqliteAppDatabase(JdbcSqliteDriver(deviceBFile)).use { deviceBDb ->
+            val storeB = SqlitePdfDocumentStore(deviceBDb)
+            val annRepoB = SqliteAnnotationRepository(deviceBDb)
+            val repoB = SqliteBackupRepository(
+                database = deviceBDb,
+                documentStore = storeB,
+                validator = SqliteBackupValidator(deviceBDb),
+                fileGateway = gateway,
+                stagingDirectory = stagingDir,
+                appVersion = "1.0.0"
+            )
+
+            val docB = storeB.registerOrOpenDocument("content://pdf/annotated.pdf", "annotated.pdf", 12, 2000L)
+            val shapeB = PdfAnnotation.Shape(
+                id = "ann-shape-b",
+                documentId = docB.id,
+                pageIndex = 1,
+                kind = ShapeKind.RECTANGLE,
+                start = NormalizedPoint(0.2f, 0.2f),
+                end = NormalizedPoint(0.5f, 0.5f),
+                colorArgb = AnnotationPalette.REVIEW_RED,
+                strokeWidthRatio = 0.005f,
+                zOrder = 0,
+                createdAt = 2000L,
+                updatedAt = 2000L
+            )
+            annRepoB.upsertAnnotation(shapeB)
+
+            // MERGE: incoming annotations must remap to docB.id without duplication or FK errors
+            val mergeResult = repoB.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+            assertEquals(3, mergeResult.summary.annotationsCount)
+            val mergedDocs = storeB.getAllDocumentsSnapshot()
+            assertEquals(1, mergedDocs.size)
+            val survivingDocId = mergedDocs.single().id
+            val mergedAnns = annRepoB.getAllAnnotationsSnapshot()
+            assertEquals(3, mergedAnns.size)
+            assertTrue(mergedAnns.all { it.documentId == survivingDocId })
+            assertEquals(setOf("ann-stroke-1", "ann-note-1", "ann-shape-b"), mergedAnns.map { it.id }.toSet())
+
+            // REPLACE: replaces everything with backup payload (2 annotations)
+            val replaceResult = repoB.restoreBackup(parsed.payload, RestoreMode.REPLACE).getOrThrow()
+            assertEquals(2, replaceResult.summary.annotationsCount)
+            val replacedAnns = annRepoB.getAllAnnotationsSnapshot()
+            assertEquals(listOf(stroke, note), replacedAnns)
+
+            // MERGE with legacy v1 backup (empty annotations) preserves existing local annotations
+            val legacyV1Payload = BackupPayload(
+                schemaVersion = 1,
+                exportedAt = 9000L,
+                appVersion = "1.0.0",
+                documents = emptyList(),
+                favoriteFolders = emptyList(),
+                annotations = emptyList()
+            )
+            val mergeV1Result = repoB.restoreBackup(legacyV1Payload, RestoreMode.MERGE).getOrThrow()
+            assertEquals(2, mergeV1Result.summary.annotationsCount)
+            assertEquals(listOf(stroke, note), annRepoB.getAllAnnotationsSnapshot())
+
+            // REPLACE with legacy v1 backup clears local annotations to reflect backup
+            val replaceV1Result = repoB.restoreBackup(legacyV1Payload, RestoreMode.REPLACE).getOrThrow()
+            assertEquals(0, replaceV1Result.summary.annotationsCount)
+            assertTrue(annRepoB.getAllAnnotationsSnapshot().isEmpty())
+        }
+    }
+
+    @Test
+    fun `exportBackup and restoreBackup rethrow CancellationException instead of swallowing it`() = runTest {
+        val cancellingGateway = object : BackupFileGateway {
+            override suspend fun writeFileToUri(uriString: String, sourceFile: File): Result<Unit> {
+                throw CancellationException("export cancelled")
+            }
+
+            override suspend fun copyUriToTempFile(
+                uriString: String,
+                destinationFile: File,
+                maxBytes: Long
+            ): Result<Unit> {
+                throw CancellationException("preview cancelled")
+            }
+        }
+        val exportRepo = SqliteBackupRepository(
+            database = database,
+            documentStore = store,
+            validator = SqliteBackupValidator(database),
+            fileGateway = cancellingGateway,
+            stagingDirectory = stagingDir,
+            appVersion = "1.0.0"
+        )
+
+        var exportThrown: CancellationException? = null
+        try {
+            exportRepo.exportBackup("content://saf/cancel.db")
+        } catch (e: CancellationException) {
+            exportThrown = e
+        }
+        assertEquals("export cancelled", exportThrown?.message)
+        assertTrue(stagingDir.listFiles().orEmpty().isEmpty())
+
+        val cancellingStore = mockk<PdfDocumentStore>(relaxed = true)
+        coEvery { cancellingStore.getAllDocumentsSnapshot() } throws CancellationException("restore cancelled")
+        val restoreRepo = SqliteBackupRepository(
+            database = database,
+            documentStore = cancellingStore,
+            validator = SqliteBackupValidator(database),
+            fileGateway = gateway,
+            stagingDirectory = stagingDir,
+            appVersion = "1.0.0"
+        )
+
+        var restoreThrown: CancellationException? = null
+        try {
+            restoreRepo.restoreBackup(
+                payload = BackupPayload(exportedAt = 1000L, appVersion = "1.0.0"),
+                mode = RestoreMode.REPLACE
+            )
+        } catch (e: CancellationException) {
+            restoreThrown = e
+        }
+        assertEquals("restore cancelled", restoreThrown?.message)
     }
 
     private class FakeBackupFileGateway(
