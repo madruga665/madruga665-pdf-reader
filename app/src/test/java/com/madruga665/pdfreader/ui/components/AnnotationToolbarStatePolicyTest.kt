@@ -5,6 +5,8 @@ import com.madruga665.pdfreader.core.annotations.AnnotationPalette
 import com.madruga665.pdfreader.core.annotations.AnnotationTool
 import com.madruga665.pdfreader.core.annotations.AnnotationToolPreferences
 import com.madruga665.pdfreader.core.annotations.InputPointerType
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.annotations.StylusInputPolicy
 import com.madruga665.pdfreader.ui.theme.LightNeobrutalismColors
 import com.madruga665.pdfreader.ui.theme.MochaDarkNeobrutalismColors
@@ -373,4 +375,199 @@ class AnnotationToolbarStatePolicyTest {
         assertEquals(InputPointerType.MOUSE, toInputPointerType(PointerType.Mouse))
         assertEquals(InputPointerType.UNKNOWN, toInputPointerType(PointerType.Unknown))
     }
+
+    @Test
+    fun hasExportableAnnotations_returnsFalseWhenOnlyOutOfRangePagesRemainAfterRelink() {
+        val outOfRangeOnly = mapOf(
+            5 to listOf(sampleTextNote(id = "note-5", pageIndex = 5)),
+            7 to listOf(sampleTextNote(id = "note-7", pageIndex = 7))
+        )
+
+        assertFalse(hasExportableAnnotations(outOfRangeOnly, totalPages = 5))
+        assertFalse(hasExportableAnnotations(emptyMap(), totalPages = 5))
+        assertFalse(hasExportableAnnotations(mapOf(0 to emptyList()), totalPages = 5))
+        assertFalse(hasExportableAnnotations(mapOf(0 to listOf(sampleTextNote(id = "note-0", pageIndex = 0))), totalPages = 0))
+
+        val presentation = AnnotationToolbarStatePolicy.build(
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false,
+            canUndo = false,
+            canRedo = false,
+            hasAnnotationsOnCurrentPage = false,
+            hasAnyAnnotations = hasExportableAnnotations(outOfRangeOnly, totalPages = 5),
+            isExportingAnnotatedPdf = false,
+            isExpanded = false
+        )
+        assertEquals(AnnotationHighlightTone.NEUTRAL, presentation.exportTone)
+    }
+
+    @Test
+    fun hasExportableAnnotations_returnsTrueWhenAtLeastOneValidPageHasAnnotations() {
+        val mixedPages = mapOf(
+            2 to listOf(sampleTextNote(id = "note-2", pageIndex = 2)),
+            8 to listOf(sampleTextNote(id = "note-8", pageIndex = 8))
+        )
+
+        assertTrue(hasExportableAnnotations(mixedPages, totalPages = 5))
+        assertTrue(hasExportableAnnotations(mapOf(0 to listOf(sampleTextNote(id = "note-0", pageIndex = 0))), totalPages = 1))
+
+        val presentation = AnnotationToolbarStatePolicy.build(
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false,
+            canUndo = false,
+            canRedo = false,
+            hasAnnotationsOnCurrentPage = false,
+            hasAnyAnnotations = hasExportableAnnotations(mixedPages, totalPages = 5),
+            isExportingAnnotatedPdf = false,
+            isExpanded = false
+        )
+        assertEquals(AnnotationHighlightTone.EXPORT_READY, presentation.exportTone)
+    }
+
+    @Test
+    fun readerTopBarPolicy_compactLayoutUsesShortPageBadgeAndCompactFingerIndicator() {
+        val compact = ReaderTopBarPolicy.build(
+            hasDocument = true,
+            currentPageIndex = 2,
+            totalPages = 12,
+            isFingerDrawingEnabled = true,
+            isCompact = true
+        )
+
+        assertEquals("3/12", compact.pageBadgeText)
+        assertEquals(FingerModeTopBarIndicator.COMPACT_ICON, compact.fingerModeIndicator)
+        assertNotNull(compact.fingerModeContentDescription)
+        assertTrue(compact.fingerModeContentDescription!!.isNotBlank())
+
+        val expanded = ReaderTopBarPolicy.build(
+            hasDocument = true,
+            currentPageIndex = 2,
+            totalPages = 12,
+            isFingerDrawingEnabled = true,
+            isCompact = false
+        )
+
+        assertEquals("Page 3 of 12", expanded.pageBadgeText)
+        assertEquals(FingerModeTopBarIndicator.FULL_BADGE, expanded.fingerModeIndicator)
+        assertNotNull(expanded.fingerModeContentDescription)
+    }
+
+    @Test
+    fun readerTopBarPolicy_handlesNoDocumentZeroPagesAndOutOfBoundsPageIndex() {
+        val empty = ReaderTopBarPolicy.build(
+            hasDocument = false,
+            currentPageIndex = 0,
+            totalPages = 0,
+            isFingerDrawingEnabled = true,
+            isCompact = true
+        )
+        assertNull(empty.pageBadgeText)
+        assertEquals(FingerModeTopBarIndicator.NONE, empty.fingerModeIndicator)
+        assertNull(empty.fingerModeContentDescription)
+
+        val fingerOffClamped = ReaderTopBarPolicy.build(
+            hasDocument = true,
+            currentPageIndex = 99,
+            totalPages = 5,
+            isFingerDrawingEnabled = false,
+            isCompact = true
+        )
+        assertEquals("5/5", fingerOffClamped.pageBadgeText)
+        assertEquals(FingerModeTopBarIndicator.NONE, fingerOffClamped.fingerModeIndicator)
+        assertNull(fingerOffClamped.fingerModeContentDescription)
+    }
+
+    @Test
+    fun shouldShowAutoScrollReopenButton_allowsReopeningInFingerModeAndWhenPaused() {
+        assertFalse(
+            shouldShowAutoScrollReopenButton(
+                isOverlayControlsVisible = true,
+                isFingerDrawingEnabled = true,
+                isAutoScrolling = false
+            )
+        )
+        assertTrue(
+            shouldShowAutoScrollReopenButton(
+                isOverlayControlsVisible = false,
+                isFingerDrawingEnabled = true,
+                isAutoScrolling = false
+            )
+        )
+        assertTrue(
+            shouldShowAutoScrollReopenButton(
+                isOverlayControlsVisible = false,
+                isFingerDrawingEnabled = true,
+                isAutoScrolling = true
+            )
+        )
+        assertTrue(
+            shouldShowAutoScrollReopenButton(
+                isOverlayControlsVisible = false,
+                isFingerDrawingEnabled = false,
+                isAutoScrolling = false
+            )
+        )
+        assertFalse(
+            shouldShowAutoScrollReopenButton(
+                isOverlayControlsVisible = false,
+                isFingerDrawingEnabled = false,
+                isAutoScrolling = true
+            )
+        )
+    }
+
+    @Test
+    fun buildTextNoteDraftKey_uniquelyIdentifiesExistingAndNewNotesForSaveableReset() {
+        val editKeyA = buildTextNoteDraftKey(
+            existingAnnotationId = "note-1",
+            pageIndex = 0,
+            positionX = 0.2f,
+            positionY = 0.3f
+        )
+        val editKeyB = buildTextNoteDraftKey(
+            existingAnnotationId = "note-2",
+            pageIndex = 0,
+            positionX = 0.2f,
+            positionY = 0.3f
+        )
+        assertEquals("edit:note-1", editKeyA)
+        assertNotEquals(editKeyA, editKeyB)
+
+        val newKeyA = buildTextNoteDraftKey(
+            existingAnnotationId = null,
+            pageIndex = 1,
+            positionX = 0.25f,
+            positionY = 0.5f
+        )
+        val newKeySame = buildTextNoteDraftKey(
+            existingAnnotationId = null,
+            pageIndex = 1,
+            positionX = 0.25f,
+            positionY = 0.5f
+        )
+        val newKeyDifferentPos = buildTextNoteDraftKey(
+            existingAnnotationId = null,
+            pageIndex = 1,
+            positionX = 0.75f,
+            positionY = 0.5f
+        )
+        assertEquals(newKeyA, newKeySame)
+        assertNotEquals(newKeyA, newKeyDifferentPos)
+    }
+
+    private fun sampleTextNote(id: String, pageIndex: Int): PdfAnnotation.TextNote =
+        PdfAnnotation.TextNote(
+            id = id,
+            documentId = "doc-1",
+            pageIndex = pageIndex,
+            position = NormalizedPoint(0.25f, 0.25f),
+            text = "Nota $id",
+            colorArgb = AnnotationPalette.INK_BLACK,
+            fontSizeRatio = AnnotationPalette.DEFAULT_FONT_SIZE_RATIO,
+            zOrder = 0,
+            createdAt = 1_000L,
+            updatedAt = 1_000L
+        )
 }

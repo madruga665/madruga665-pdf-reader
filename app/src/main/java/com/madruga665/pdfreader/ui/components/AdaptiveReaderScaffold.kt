@@ -2,6 +2,8 @@ package com.madruga665.pdfreader.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -46,12 +48,82 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.annotations.AnnotatedPdfExportPolicy
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.engine.AutoScrollEngine
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.ui.reader.ReaderIntent
 import com.madruga665.pdfreader.ui.reader.ReaderViewState
 import com.madruga665.pdfreader.ui.theme.NeobrutalismMetrics
 import com.madruga665.pdfreader.ui.theme.NeobrutalismTheme
+
+enum class FingerModeTopBarIndicator {
+    NONE,
+    COMPACT_ICON,
+    FULL_BADGE
+}
+
+data class ReaderTopBarPresentation(
+    val pageBadgeText: String?,
+    val fingerModeIndicator: FingerModeTopBarIndicator,
+    val fingerModeContentDescription: String?
+)
+
+object ReaderTopBarPolicy {
+    fun build(
+        hasDocument: Boolean,
+        currentPageIndex: Int,
+        totalPages: Int,
+        isFingerDrawingEnabled: Boolean,
+        isCompact: Boolean
+    ): ReaderTopBarPresentation {
+        val pageBadgeText = if (totalPages > 0) {
+            val safePageNumber = (currentPageIndex + 1).coerceIn(1, totalPages)
+            if (isCompact) {
+                "$safePageNumber/$totalPages"
+            } else {
+                "Page $safePageNumber of $totalPages"
+            }
+        } else {
+            null
+        }
+
+        val fingerModeIndicator = when {
+            !hasDocument || !isFingerDrawingEnabled -> FingerModeTopBarIndicator.NONE
+            isCompact -> FingerModeTopBarIndicator.COMPACT_ICON
+            else -> FingerModeTopBarIndicator.FULL_BADGE
+        }
+
+        val fingerModeContentDescription = if (fingerModeIndicator != FingerModeTopBarIndicator.NONE) {
+            "Modo desenhar com dedo ativo"
+        } else {
+            null
+        }
+
+        return ReaderTopBarPresentation(
+            pageBadgeText = pageBadgeText,
+            fingerModeIndicator = fingerModeIndicator,
+            fingerModeContentDescription = fingerModeContentDescription
+        )
+    }
+}
+
+fun hasExportableAnnotations(
+    annotationsByPage: Map<Int, List<PdfAnnotation>>,
+    totalPages: Int
+): Boolean {
+    if (totalPages <= 0) return false
+    return AnnotatedPdfExportPolicy.hasExportableAnnotations(
+        annotationsByPage = annotationsByPage,
+        pageCount = totalPages
+    )
+}
+
+internal fun shouldShowAutoScrollReopenButton(
+    isOverlayControlsVisible: Boolean,
+    isFingerDrawingEnabled: Boolean,
+    isAutoScrolling: Boolean
+): Boolean = !isOverlayControlsVisible && (isFingerDrawingEnabled || !isAutoScrolling)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,8 +138,19 @@ fun AdaptiveReaderScaffold(
     modifier: Modifier = Modifier
 ) {
     val colors = NeobrutalismTheme.colors
+    val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = windowWidthSizeClass == WindowWidthSizeClass.Expanded
     val annotations = viewState.annotations
+    val topBarPresentation = ReaderTopBarPolicy.build(
+        hasDocument = viewState.document != null,
+        currentPageIndex = viewState.currentPageIndex,
+        totalPages = viewState.totalPages,
+        isFingerDrawingEnabled = annotations.isFingerDrawingEnabled,
+        isCompact = isCompact
+    )
+    val topBarButtonSize = if (isCompact) 36.dp else 40.dp
+    val topBarIconSize = if (isCompact) 18.dp else 20.dp
+    val topBarActionsSpacing = if (isCompact) 6.dp else 8.dp
 
     Scaffold(
         containerColor = colors.readerViewportBackground,
@@ -80,12 +163,13 @@ fun AdaptiveReaderScaffold(
                                 onClick = onNavigateBack,
                                 containerColor = colors.surface,
                                 contentColor = colors.onSurface,
+                                size = topBarButtonSize,
                                 modifier = Modifier.padding(start = 8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back to library",
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(topBarIconSize)
                                 )
                             }
                         }
@@ -93,7 +177,11 @@ fun AdaptiveReaderScaffold(
                     title = {
                         Text(
                             text = viewState.document?.fileName ?: "PDF Reader",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = if (isCompact) {
+                                MaterialTheme.typography.titleMedium
+                            } else {
+                                MaterialTheme.typography.titleLarge
+                            },
                             color = colors.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -102,23 +190,41 @@ fun AdaptiveReaderScaffold(
                     actions = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(topBarActionsSpacing),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
-                            if (viewState.document != null && annotations.isFingerDrawingEnabled) {
-                                NeobrutalistBadge(
-                                    text = "Modo dedo",
-                                    containerColor = colors.accentOrange,
-                                    contentColor = colors.onAccent,
-                                    leadingIcon = Icons.Default.TouchApp,
-                                    modifier = Modifier.testTag("reader_finger_mode_badge")
-                                )
+                            when (topBarPresentation.fingerModeIndicator) {
+                                FingerModeTopBarIndicator.FULL_BADGE -> {
+                                    NeobrutalistBadge(
+                                        text = "Modo dedo",
+                                        containerColor = colors.accentOrange,
+                                        contentColor = colors.onAccent,
+                                        leadingIcon = Icons.Default.TouchApp,
+                                        modifier = Modifier.testTag("reader_finger_mode_badge")
+                                    )
+                                }
+                                FingerModeTopBarIndicator.COMPACT_ICON -> {
+                                    NeobrutalistIconBox(
+                                        icon = Icons.Default.TouchApp,
+                                        containerColor = colors.accentOrange,
+                                        contentColor = colors.onAccent,
+                                        boxSize = 28.dp,
+                                        iconSize = 16.dp,
+                                        borderWidth = NeobrutalismMetrics.BorderWidthCompact,
+                                        shadowOffset = NeobrutalismMetrics.ShadowOffsetCompact,
+                                        shape = RoundedCornerShape(NeobrutalismMetrics.CornerRadiusSmall),
+                                        contentDescription = topBarPresentation.fingerModeContentDescription,
+                                        modifier = Modifier.testTag("reader_finger_mode_badge")
+                                    )
+                                }
+                                FingerModeTopBarIndicator.NONE -> Unit
                             }
-                            if (viewState.totalPages > 0) {
+                            topBarPresentation.pageBadgeText?.let { pageBadge ->
                                 NeobrutalistBadge(
-                                    text = "Page ${viewState.currentPageIndex + 1} of ${viewState.totalPages}",
+                                    text = pageBadge,
                                     containerColor = colors.accentBlue,
-                                    contentColor = colors.onAccent
+                                    contentColor = colors.onAccent,
+                                    modifier = Modifier.testTag("reader_page_badge")
                                 )
                             }
                             if (viewState.document != null) {
@@ -134,6 +240,7 @@ fun AdaptiveReaderScaffold(
                                     } else {
                                         colors.onSurface
                                     },
+                                    size = topBarButtonSize,
                                     modifier = Modifier.testTag("reader_annotation_toolbar_toggle")
                                 ) {
                                     Icon(
@@ -143,19 +250,20 @@ fun AdaptiveReaderScaffold(
                                         } else {
                                             "Abrir barra de desenho"
                                         },
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(topBarIconSize)
                                     )
                                 }
                             }
                             NeobrutalistIconButton(
                                 onClick = onOpenFilePicker,
                                 containerColor = colors.accentYellow,
-                                contentColor = colors.onAccent
+                                contentColor = colors.onAccent,
+                                size = topBarButtonSize
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.FileOpen,
                                     contentDescription = "Open PDF",
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(topBarIconSize)
                                 )
                             }
                         }
@@ -220,7 +328,10 @@ fun AdaptiveReaderScaffold(
                                 canUndo = annotations.canUndo,
                                 canRedo = annotations.canRedo,
                                 hasAnnotationsOnCurrentPage = annotations.hasAnnotationsOnPage(viewState.currentPageIndex),
-                                hasAnyAnnotations = annotations.hasAnyAnnotations,
+                                hasAnyAnnotations = hasExportableAnnotations(
+                                    annotationsByPage = annotations.annotationsByPage,
+                                    totalPages = viewState.totalPages
+                                ),
                                 isExportingAnnotatedPdf = annotations.isExportingAnnotatedPdf,
                                 isExpanded = expandedLayout,
                                 onSelectTool = { onIntent(ReaderIntent.SelectAnnotationTool(it)) },
@@ -419,11 +530,50 @@ fun AdaptiveReaderScaffold(
                                 savedSpeedPxPerSec = viewState.documentSavedSpeedPxPerSec,
                                 onSaveCurrentSpeedAsDefault = { onIntent(ReaderIntent.SaveCurrentSpeedAsDocumentDefault) },
                                 onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) },
+                                onDismiss = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .widthIn(max = 480.dp)
                                     .heightIn(max = maxHeight * 0.62f)
                             )
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = shouldShowAutoScrollReopenButton(
+                                    isOverlayControlsVisible = viewState.isOverlayControlsVisible,
+                                    isFingerDrawingEnabled = annotations.isFingerDrawingEnabled,
+                                    isAutoScrolling = viewState.isAutoScrolling
+                                ),
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp)
+                            ) {
+                                NeobrutalistIconButton(
+                                    onClick = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
+                                    containerColor = if (viewState.isAutoScrolling) {
+                                        colors.accentOrange
+                                    } else {
+                                        colors.accentYellow
+                                    },
+                                    contentColor = colors.onAccent,
+                                    size = 44.dp,
+                                    borderWidth = NeobrutalismMetrics.BorderWidth,
+                                    shadowOffset = NeobrutalismMetrics.ShadowOffsetCompact,
+                                    shape = RoundedCornerShape(NeobrutalismMetrics.CornerRadiusMedium),
+                                    modifier = Modifier.testTag("auto_scroll_overlay_reopen_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (viewState.isAutoScrolling) {
+                                            Icons.Default.Pause
+                                        } else {
+                                            Icons.Default.PlayArrow
+                                        },
+                                        contentDescription = "Mostrar controles de rolagem",
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -481,7 +631,13 @@ fun AdaptiveReaderScaffold(
                     },
                     onDelete = draft.existingAnnotationId?.let { existingId ->
                         { onIntent(ReaderIntent.DeleteTextNote(existingId)) }
-                    }
+                    },
+                    noteKey = buildTextNoteDraftKey(
+                        existingAnnotationId = draft.existingAnnotationId,
+                        pageIndex = draft.pageIndex,
+                        positionX = draft.position.x,
+                        positionY = draft.position.y
+                    )
                 )
             }
 
