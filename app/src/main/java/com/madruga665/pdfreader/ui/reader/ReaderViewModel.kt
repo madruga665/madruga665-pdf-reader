@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class ReaderViewModel(
@@ -71,8 +72,11 @@ class ReaderViewModel(
     private val annotationPersistenceJob: Job?
 
     private var autoHideOverlayJob: Job? = null
+    private var openDocumentJob: Job? = null
+    private val openDocumentGeneration = AtomicLong(0L)
     private var exportAnnotatedPdfJob: Job? = null
     private val exportGeneration = AtomicLong(0L)
+    private val suppressOverlayRevealOnAutoScrollPause = AtomicBoolean(false)
     private var lastLoadedUri: Uri? = null
 
     init {
@@ -89,21 +93,36 @@ class ReaderViewModel(
         }
 
         viewModelScope.launch {
+            var wasScrolling = autoScrollEngine.scrollConfig.value.isScrolling
             autoScrollEngine.scrollConfig.collect { config ->
-                _viewState.update { current ->
-                    current.copy(
-                        isAutoScrolling = config.isScrolling,
-                        currentSpeedPxPerSec = config.velocityPxPerSec,
-                        activePreset = config.activePreset,
-                        isOverlayControlsVisible = if (config.isScrolling) current.isOverlayControlsVisible else true
-                    )
-                }
+                val transitionedToPaused = wasScrolling && !config.isScrolling
+                wasScrolling = config.isScrolling
 
                 if (config.isScrolling) {
+                    suppressOverlayRevealOnAutoScrollPause.set(false)
+                    _viewState.update { current ->
+                        current.copy(
+                            isAutoScrolling = true,
+                            currentSpeedPxPerSec = config.velocityPxPerSec,
+                            activePreset = config.activePreset
+                        )
+                    }
                     resetAutoHideTimer()
                 } else {
+                    val suppressReveal = suppressOverlayRevealOnAutoScrollPause.getAndSet(false)
                     autoHideOverlayJob?.cancel()
-                    _viewState.update { it.copy(isOverlayControlsVisible = true) }
+                    _viewState.update { current ->
+                        current.copy(
+                            isAutoScrolling = false,
+                            currentSpeedPxPerSec = config.velocityPxPerSec,
+                            activePreset = config.activePreset,
+                            isOverlayControlsVisible = if (transitionedToPaused && !suppressReveal) {
+                                true
+                            } else {
+                                current.isOverlayControlsVisible
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -112,9 +131,18 @@ class ReaderViewModel(
     fun onIntent(intent: ReaderIntent) {
         when (intent) {
             is ReaderIntent.OpenDocument -> openDocument(intent.uri)
-            is ReaderIntent.ToggleAutoScroll -> autoScrollEngine.toggle()
-            is ReaderIntent.PauseAutoScroll -> autoScrollEngine.pause()
-            is ReaderIntent.ResumeAutoScroll -> autoScrollEngine.start()
+            is ReaderIntent.ToggleAutoScroll -> {
+                suppressOverlayRevealOnAutoScrollPause.set(false)
+                autoScrollEngine.toggle()
+            }
+            is ReaderIntent.PauseAutoScroll -> {
+                suppressOverlayRevealOnAutoScrollPause.set(false)
+                autoScrollEngine.pause()
+            }
+            is ReaderIntent.ResumeAutoScroll -> {
+                suppressOverlayRevealOnAutoScrollPause.set(false)
+                autoScrollEngine.start()
+            }
             is ReaderIntent.SetSpeed -> setSpeed(intent.speedPxPerSec)
             is ReaderIntent.SelectPreset -> selectPreset(intent.preset)
             is ReaderIntent.ScrollProgressChanged -> onScrollProgressChanged(intent.offsetFraction)
@@ -137,7 +165,7 @@ class ReaderViewModel(
             is ReaderIntent.SelectStrokeWidthRatio -> selectStrokeWidthRatio(intent.ratio)
             is ReaderIntent.SelectTextFontSizeRatio -> selectTextFontSizeRatio(intent.ratio)
             is ReaderIntent.SetFingerDrawingEnabled -> setFingerDrawingEnabled(intent.enabled)
-            is ReaderIntent.AnnotationInteractionStarted -> pauseAutoScrollIfActive()
+            is ReaderIntent.AnnotationInteractionStarted -> onAnnotationInteractionStarted()
             is ReaderIntent.CommitStrokeAnnotation -> commitStrokeAnnotation(
                 pageIndex = intent.pageIndex,
                 kind = intent.kind,
@@ -179,6 +207,11 @@ class ReaderViewModel(
 
     private fun openDocument(uri: Uri) {
         lastLoadedUri = uri
+        val generation = openDocumentGeneration.incrementAndGet()
+        val previousOpenJob = openDocumentJob
+        openDocumentJob = null
+        previousOpenJob?.cancel()
+
         exportGeneration.incrementAndGet()
         val activeExport = exportAnnotatedPdfJob
         exportAnnotatedPdfJob = null
@@ -196,12 +229,21 @@ class ReaderViewModel(
         pendingErasedAnnotations.clear()
         annotationHistory.clear()
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
+            if (openDocumentGeneration.get() != generation) return@launch
+
             _viewState.update { current ->
                 current.copy(
                     isLoading = true,
-                    error = ReaderErrorState.None,
+                    activeDocumentId = null,
                     unavailableDocumentId = null,
+                    document = null,
+                    totalPages = 0,
+                    currentPageIndex = 0,
+                    scrollProgressRatio = 0.0f,
+                    zoomScale = 1.0f,
+                    documentSavedSpeedPxPerSec = null,
+                    error = ReaderErrorState.None,
                     annotations = current.annotations.copy(
                         isFingerDrawingEnabled = false,
                         annotationsByPage = emptyMap(),
@@ -214,143 +256,199 @@ class ReaderViewModel(
                     )
                 )
             }
-            val result = repository.openDocument(uri)
-            result.fold(
-                onSuccess = { doc ->
-                    val uriString = uri.toString()
-                    val resolvedFileName = doc.fileName.ifBlank { uri.lastPathSegment ?: PdfDocumentRecord.DEFAULT_FILE_NAME }
-                    val safePageCount = doc.pageCount.coerceAtLeast(1)
 
-                    val resolvedActiveDocumentId: String?
-                    val resolvedCurrentPageIndex: Int
-                    val resolvedScrollRatio: Float
-                    val resolvedZoomScale: Float
-                    val initialSpeed: Float
-                    val resolvedCustomSpeed: Float?
+            try {
+                val result = try {
+                    repository.openDocument(uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
 
-                    if (sessionStore is PdfDocumentStore) {
-                        val record = sessionStore.registerOrOpenDocument(
-                            uri = uriString,
-                            fileName = resolvedFileName,
-                            pageCount = safePageCount
-                        )
-                        initialSpeed = record.customDefaultSpeedPxPerSec
-                            ?: record.preferredSpeedPxPerSec
-                        resolvedActiveDocumentId = record.id
-                        resolvedCurrentPageIndex = record.currentPageIndex.coerceIn(0, safePageCount - 1)
-                        resolvedScrollRatio = record.normalizedScrollRatio.coerceIn(0.0f, 1.0f)
-                        resolvedZoomScale = record.zoomScale.coerceIn(0.5f, 4.0f)
-                        resolvedCustomSpeed = record.customDefaultSpeedPxPerSec
-                    } else {
-                        if (doc.fileName.isNotBlank()) {
-                            sessionStore.saveDocumentFileName(uriString, doc.fileName)
-                        }
-                        val savedSession = sessionStore.getSession(uriString).firstOrNull()
-                        val savedCustomSpeed = sessionStore.getCustomDocumentSpeed(uriString).firstOrNull()
-                            ?: savedSession?.customDefaultSpeedPxPerSec
+                result.exceptionOrNull()?.let { error ->
+                    if (error is CancellationException) throw error
+                }
+                currentCoroutineContext().ensureActive()
+                if (openDocumentGeneration.get() != generation) return@launch
 
-                        initialSpeed = savedCustomSpeed
-                            ?: savedSession?.preferredSpeedPxPerSec
-                            ?: sessionStore.getGlobalDefaultSpeed().firstOrNull()
-                            ?: SpeedPreset.MEDIUM.speedPxPerSec
+                result.fold(
+                    onSuccess = { doc ->
+                        val uriString = uri.toString()
+                        val resolvedFileName = doc.fileName.ifBlank { uri.lastPathSegment ?: PdfDocumentRecord.DEFAULT_FILE_NAME }
+                        val safePageCount = doc.pageCount.coerceAtLeast(1)
 
-                        resolvedActiveDocumentId = savedSession?.documentId?.takeIf { id -> id.isNotBlank() }
-                        resolvedCurrentPageIndex = (savedSession?.currentPageIndex ?: 0).coerceIn(0, safePageCount - 1)
-                        resolvedScrollRatio = (savedSession?.normalizedScrollRatio ?: 0.0f).coerceIn(0.0f, 1.0f)
-                        resolvedZoomScale = (savedSession?.zoomScale ?: 1.0f).coerceIn(0.5f, 4.0f)
-                        resolvedCustomSpeed = savedCustomSpeed
+                        val resolvedActiveDocumentId: String?
+                        val resolvedCurrentPageIndex: Int
+                        val resolvedScrollRatio: Float
+                        val resolvedZoomScale: Float
+                        val initialSpeed: Float
+                        val resolvedCustomSpeed: Float?
 
-                        recentsRepository?.recordDocumentAccess(
-                            RecentDocument(
+                        if (sessionStore is PdfDocumentStore) {
+                            val record = sessionStore.registerOrOpenDocument(
                                 uri = uriString,
                                 fileName = resolvedFileName,
-                                pageCount = safePageCount,
-                                lastReadPageIndex = resolvedCurrentPageIndex,
-                                progressRatio = resolvedScrollRatio,
-                                lastAccessedTimestamp = clock()
+                                pageCount = safePageCount
                             )
-                        )
-                    }
-
-                    autoScrollEngine.setVelocity(initialSpeed)
-
-                    awaitAnnotationPersistenceBarrier()
-                    val loadedToolPreferences = loadToolPreferencesSafely()
-                    val loadedAnnotations = loadAnnotationsSafely(resolvedActiveDocumentId)
-
-                    _viewState.update { current ->
-                        current.copy(
-                            isLoading = false,
-                            activeDocumentId = resolvedActiveDocumentId,
-                            unavailableDocumentId = null,
-                            document = doc,
-                            totalPages = doc.pageCount,
-                            currentPageIndex = resolvedCurrentPageIndex,
-                            scrollProgressRatio = resolvedScrollRatio,
-                            zoomScale = resolvedZoomScale,
-                            currentSpeedPxPerSec = initialSpeed,
-                            documentSavedSpeedPxPerSec = resolvedCustomSpeed,
-                            error = ReaderErrorState.None,
-                            annotations = current.annotations.copy(
-                                toolPreferences = loadedToolPreferences,
-                                isFingerDrawingEnabled = false,
-                                annotationsByPage = loadedAnnotations,
-                                canUndo = false,
-                                canRedo = false,
-                                editingTextNote = null,
-                                pendingClearPageIndex = null,
-                                isExportingAnnotatedPdf = false,
-                                exportProgressFraction = 0.0f
-                            )
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    val uriString = uri.toString()
-                    val isAvailabilityError = error is java.io.FileNotFoundException || error is SecurityException
-                    var unavailableDocId: String? = null
-
-                    if (isAvailabilityError) {
-                        if (sessionStore is PdfDocumentStore) {
-                            sessionStore.setDocumentAvailability(uriString, false)
-                            unavailableDocId = sessionStore.getByUri(uriString)?.id
+                            initialSpeed = record.customDefaultSpeedPxPerSec
+                                ?: record.preferredSpeedPxPerSec
+                            resolvedActiveDocumentId = record.id
+                            resolvedCurrentPageIndex = record.currentPageIndex.coerceIn(0, safePageCount - 1)
+                            resolvedScrollRatio = record.normalizedScrollRatio.coerceIn(0.0f, 1.0f)
+                            resolvedZoomScale = record.zoomScale.coerceIn(0.5f, 4.0f)
+                            resolvedCustomSpeed = record.customDefaultSpeedPxPerSec
                         } else {
-                            recentsRepository?.updateAvailability(uriString, false)
-                            unavailableDocId = recentsRepository?.getByUri(uriString)?.id?.takeIf { it.isNotBlank() }
+                            if (doc.fileName.isNotBlank()) {
+                                sessionStore.saveDocumentFileName(uriString, doc.fileName)
+                            }
+                            val savedSession = sessionStore.getSession(uriString).firstOrNull()
+                            val savedCustomSpeed = sessionStore.getCustomDocumentSpeed(uriString).firstOrNull()
+                                ?: savedSession?.customDefaultSpeedPxPerSec
+
+                            initialSpeed = savedCustomSpeed
+                                ?: savedSession?.preferredSpeedPxPerSec
+                                ?: sessionStore.getGlobalDefaultSpeed().firstOrNull()
+                                ?: SpeedPreset.MEDIUM.speedPxPerSec
+
+                            resolvedActiveDocumentId = savedSession?.documentId?.takeIf { id -> id.isNotBlank() }
+                            resolvedCurrentPageIndex = (savedSession?.currentPageIndex ?: 0).coerceIn(0, safePageCount - 1)
+                            resolvedScrollRatio = (savedSession?.normalizedScrollRatio ?: 0.0f).coerceIn(0.0f, 1.0f)
+                            resolvedZoomScale = (savedSession?.zoomScale ?: 1.0f).coerceIn(0.5f, 4.0f)
+                            resolvedCustomSpeed = savedCustomSpeed
+
+                            recentsRepository?.recordDocumentAccess(
+                                RecentDocument(
+                                    uri = uriString,
+                                    fileName = resolvedFileName,
+                                    pageCount = safePageCount,
+                                    lastReadPageIndex = resolvedCurrentPageIndex,
+                                    progressRatio = resolvedScrollRatio,
+                                    lastAccessedTimestamp = clock()
+                                )
+                            )
+                        }
+
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        awaitAnnotationPersistenceBarrier()
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        val loadedToolPreferences = loadToolPreferencesSafely()
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        val loadedAnnotations = loadAnnotationsSafely(resolvedActiveDocumentId)
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        autoScrollEngine.setVelocity(initialSpeed)
+
+                        _viewState.update { current ->
+                            current.copy(
+                                isLoading = false,
+                                activeDocumentId = resolvedActiveDocumentId,
+                                unavailableDocumentId = null,
+                                document = doc,
+                                totalPages = doc.pageCount,
+                                currentPageIndex = resolvedCurrentPageIndex,
+                                scrollProgressRatio = resolvedScrollRatio,
+                                zoomScale = resolvedZoomScale,
+                                currentSpeedPxPerSec = initialSpeed,
+                                documentSavedSpeedPxPerSec = resolvedCustomSpeed,
+                                error = ReaderErrorState.None,
+                                annotations = current.annotations.copy(
+                                    toolPreferences = loadedToolPreferences,
+                                    isFingerDrawingEnabled = false,
+                                    annotationsByPage = loadedAnnotations,
+                                    canUndo = false,
+                                    canRedo = false,
+                                    editingTextNote = null,
+                                    pendingClearPageIndex = null,
+                                    isExportingAnnotatedPdf = false,
+                                    exportProgressFraction = 0.0f
+                                )
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        val uriString = uri.toString()
+                        val isAvailabilityError = error is java.io.FileNotFoundException || error is SecurityException
+                        var unavailableDocId: String? = null
+
+                        if (isAvailabilityError) {
+                            if (sessionStore is PdfDocumentStore) {
+                                sessionStore.setDocumentAvailability(uriString, false)
+                                unavailableDocId = sessionStore.getByUri(uriString)?.id
+                            } else {
+                                recentsRepository?.updateAvailability(uriString, false)
+                                unavailableDocId = recentsRepository?.getByUri(uriString)?.id?.takeIf { it.isNotBlank() }
+                            }
+                        }
+
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        val errorState = when {
+                            error is java.io.FileNotFoundException ->
+                                ReaderErrorState.FileNotFound(error.message ?: "Arquivo não encontrado ou movido.")
+                            error is SecurityException ->
+                                ReaderErrorState.FileNotFound("Permissão de acesso ao arquivo expirada ou indisponível. Selecione o PDF novamente.")
+                            error.message?.contains("password", ignoreCase = true) == true ->
+                                ReaderErrorState.PasswordRequired()
+                            error is OutOfMemoryError ->
+                                ReaderErrorState.OutOfMemory("Device ran out of memory. Try closing background applications.")
+                            else ->
+                                ReaderErrorState.CorruptedDocument(error.localizedMessage ?: "Unknown parsing error")
+                        }
+                        if (autoScrollEngine.scrollConfig.value.isScrolling) {
+                            autoScrollEngine.pause()
+                        }
+                        pendingErasedAnnotations.clear()
+                        annotationHistory.clear()
+                        _viewState.update { current ->
+                            current.copy(
+                                isLoading = false,
+                                activeDocumentId = null,
+                                document = null,
+                                totalPages = 0,
+                                currentPageIndex = 0,
+                                scrollProgressRatio = 0.0f,
+                                zoomScale = 1.0f,
+                                documentSavedSpeedPxPerSec = null,
+                                error = errorState,
+                                unavailableDocumentId = unavailableDocId,
+                                annotations = current.annotations.copy(
+                                    isFingerDrawingEnabled = false,
+                                    annotationsByPage = emptyMap(),
+                                    canUndo = false,
+                                    canRedo = false,
+                                    editingTextNote = null,
+                                    pendingClearPageIndex = null,
+                                    isExportingAnnotatedPdf = false,
+                                    exportProgressFraction = 0.0f
+                                )
+                            )
                         }
                     }
-
-                    val errorState = when {
-                        error is java.io.FileNotFoundException ->
-                            ReaderErrorState.FileNotFound(error.message ?: "Arquivo não encontrado ou movido.")
-                        error is SecurityException ->
-                            ReaderErrorState.FileNotFound("Permissão de acesso ao arquivo expirada ou indisponível. Selecione o PDF novamente.")
-                        error.message?.contains("password", ignoreCase = true) == true ->
-                            ReaderErrorState.PasswordRequired()
-                        error is OutOfMemoryError ->
-                            ReaderErrorState.OutOfMemory("Device ran out of memory. Try closing background applications.")
-                        else ->
-                            ReaderErrorState.CorruptedDocument(error.localizedMessage ?: "Unknown parsing error")
-                    }
+                )
+            } finally {
+                if (openDocumentGeneration.get() == generation) {
+                    openDocumentJob = null
                     _viewState.update { current ->
-                        current.copy(
-                            isLoading = false,
-                            error = errorState,
-                            unavailableDocumentId = unavailableDocId,
-                            annotations = current.annotations.copy(
-                                isFingerDrawingEnabled = false,
-                                annotationsByPage = emptyMap(),
-                                canUndo = false,
-                                canRedo = false,
-                                editingTextNote = null,
-                                pendingClearPageIndex = null,
-                                isExportingAnnotatedPdf = false,
-                                exportProgressFraction = 0.0f
-                            )
-                        )
+                        if (current.isLoading) current.copy(isLoading = false) else current
                     }
                 }
-            )
+            }
+        }
+        if (openDocumentGeneration.get() == generation && job.isActive) {
+            openDocumentJob = job
         }
     }
 
@@ -426,15 +524,32 @@ class ReaderViewModel(
     }
 
     private fun setFingerDrawingEnabled(enabled: Boolean) {
+        if (enabled) {
+            autoHideOverlayJob?.cancel()
+        }
         _viewState.update { current ->
             current.copy(
+                isOverlayControlsVisible = if (enabled) false else current.isOverlayControlsVisible,
                 annotations = current.annotations.copy(isFingerDrawingEnabled = enabled)
             )
         }
     }
 
+    private fun onAnnotationInteractionStarted() {
+        pauseAutoScrollIfActive()
+        if (_viewState.value.isOverlayControlsVisible) {
+            autoHideOverlayJob?.cancel()
+            _viewState.update { it.copy(isOverlayControlsVisible = false) }
+        }
+    }
+
     private fun pauseAutoScrollIfActive() {
         if (autoScrollEngine.scrollConfig.value.isScrolling || _viewState.value.isAutoScrolling) {
+            suppressOverlayRevealOnAutoScrollPause.set(true)
+            autoHideOverlayJob?.cancel()
+            if (_viewState.value.isOverlayControlsVisible) {
+                _viewState.update { it.copy(isOverlayControlsVisible = false) }
+            }
             autoScrollEngine.pause()
         }
     }
@@ -1223,6 +1338,7 @@ class ReaderViewModel(
 
     private fun onEndOfDocumentReached() {
         if (_viewState.value.isAutoScrolling) {
+            suppressOverlayRevealOnAutoScrollPause.set(false)
             autoScrollEngine.pause()
             viewModelScope.launch {
                 _sideEffects.send(ReaderSideEffect.ReachedEndOfDocument)
@@ -1325,6 +1441,9 @@ class ReaderViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        openDocumentGeneration.incrementAndGet()
+        openDocumentJob?.cancel()
+        openDocumentJob = null
         exportGeneration.incrementAndGet()
         exportAnnotatedPdfJob?.cancel()
         exportAnnotatedPdfJob = null

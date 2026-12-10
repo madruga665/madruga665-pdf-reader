@@ -18,6 +18,7 @@ import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.engine.DefaultAutoScrollEngine
 import com.madruga665.pdfreader.core.model.PdfDocument
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.model.ReaderErrorState
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import io.mockk.coEvery
@@ -27,7 +28,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -1066,6 +1069,346 @@ class ReaderAnnotationViewModelTest {
             assertTrue(toast.message.contains("indisponível", ignoreCase = true))
         }
         assertFalse(standaloneVm.viewState.value.annotations.isExportingAnnotatedPdf)
+    }
+
+    @Test
+    fun annotationInteractionStarted_pausesAutoScrollWithoutForcingOverlayVisible() = runTest {
+        openStubDocument()
+
+        // 1. Start auto-scroll and let auto-hide collapse the overlay
+        viewModel.onIntent(ReaderIntent.ResumeAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // Starting annotation pauses auto-scroll synchronously without popping the overlay back open
+        viewModel.onIntent(ReaderIntent.AnnotationInteractionStarted)
+        assertFalse(autoScrollEngine.scrollConfig.value.isScrolling)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // 2. Starting annotation while auto-scrolling BEFORE auto-hide fires also keeps overlay collapsed
+        viewModel.onIntent(ReaderIntent.ToggleOverlayVisibility)
+        assertTrue(viewModel.viewState.value.isOverlayControlsVisible)
+        viewModel.onIntent(ReaderIntent.ResumeAutoScroll)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.viewState.value.isAutoScrolling)
+        assertTrue(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(ReaderIntent.AnnotationInteractionStarted)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // 3. Committing a stroke while auto-scrolling also pauses without revealing the overlay
+        viewModel.onIntent(ReaderIntent.ResumeAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.3f)))
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+    }
+
+    @Test
+    fun setFingerDrawingEnabled_trueCollapsesOverlayAndKeepsItCollapsedAcrossSpeedUpdates() = runTest {
+        openStubDocument()
+        assertTrue(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(ReaderIntent.SetFingerDrawingEnabled(true))
+        assertTrue(viewModel.viewState.value.annotations.isFingerDrawingEnabled)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // Updating speed while paused must not force the overlay back open
+        viewModel.onIntent(ReaderIntent.SetSpeed(140f))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // Disabling finger drawing leaves overlay collapsed until user explicitly requests it
+        viewModel.onIntent(ReaderIntent.SetFingerDrawingEnabled(false))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.annotations.isFingerDrawingEnabled)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+    }
+
+    @Test
+    fun manualPauseAutoScroll_revealsOverlayControlsEvenAfterPriorAnnotationPause() = runTest {
+        openStubDocument()
+
+        // First: annotation pause suppresses overlay reveal
+        viewModel.onIntent(ReaderIntent.ResumeAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(ReaderIntent.AnnotationInteractionStarted)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // Next: resume auto-scroll, then manually pause -> overlay MUST be revealed
+        viewModel.onIntent(ReaderIntent.ResumeAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(ReaderIntent.PauseAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertTrue(viewModel.viewState.value.isOverlayControlsVisible)
+
+        // ToggleAutoScroll manual pause also reveals overlay
+        viewModel.onIntent(ReaderIntent.ToggleAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.viewState.value.isAutoScrolling)
+        assertFalse(viewModel.viewState.value.isOverlayControlsVisible)
+
+        viewModel.onIntent(ReaderIntent.ToggleAutoScroll)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isAutoScrolling)
+        assertTrue(viewModel.viewState.value.isOverlayControlsVisible)
+    }
+
+    @Test
+    fun openDocument_failureWhenSwitchingFromAnnotatedDocument_clearsDocumentAndAnnotationsWithoutZombieState() = runTest {
+        openStubDocument(docId = "doc-a", uriString = "content://docs/a.pdf", fileName = "a.pdf", pageCount = 5)
+        viewModel.onIntent(ReaderIntent.SetFingerDrawingEnabled(true))
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.2f)))
+        )
+        viewModel.onIntent(ReaderIntent.OpenNewTextNoteEditor(0, NormalizedPoint(0.4f, 0.4f)))
+        viewModel.onIntent(ReaderIntent.RequestClearCurrentPage)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertNotNull(viewModel.viewState.value.document)
+        assertEquals("doc-a", viewModel.viewState.value.activeDocumentId)
+        assertTrue(viewModel.viewState.value.annotations.hasAnyAnnotations)
+        assertTrue(viewModel.viewState.value.annotations.canUndo)
+
+        // Attempt to switch to corrupted PDF B
+        val corruptedUri = mockk<Uri>(relaxed = true)
+        every { corruptedUri.toString() } returns "content://docs/corrupted.pdf"
+        every { corruptedUri.lastPathSegment } returns "corrupted.pdf"
+        coEvery { pdfRepository.openDocument(corruptedUri) } returns Result.failure(IOException("Corrupted PDF header"))
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(corruptedUri))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val failedState = viewModel.viewState.value
+        assertFalse(failedState.isLoading)
+        assertTrue(failedState.error is ReaderErrorState.CorruptedDocument)
+        assertNull(failedState.document)
+        assertNull(failedState.activeDocumentId)
+        assertEquals(0, failedState.totalPages)
+        assertEquals(0, failedState.currentPageIndex)
+        assertNull(failedState.documentSavedSpeedPxPerSec)
+        assertFalse(failedState.annotations.isFingerDrawingEnabled)
+        assertTrue(failedState.annotations.annotationsByPage.isEmpty())
+        assertFalse(failedState.annotations.canUndo)
+        assertFalse(failedState.annotations.canRedo)
+        assertNull(failedState.annotations.editingTextNote)
+        assertNull(failedState.annotations.pendingClearPageIndex)
+
+        // Dismissing ErrorDialog clears error while keeping document == null so UI safely returns to library
+        viewModel.onIntent(ReaderIntent.DismissError)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(ReaderErrorState.None, viewModel.viewState.value.error)
+        assertNull(viewModel.viewState.value.document)
+        assertNull(viewModel.viewState.value.activeDocumentId)
+
+        // History from PDF A was cleared cleanly (Undo must be a no-op)
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.viewState.value.annotations.annotationsByPage.isEmpty())
+    }
+
+    @Test
+    fun openDocument_concurrentSlowAThenFastB_discardsStaleAResultAndPreservesBAndHistory() = runTest {
+        val savedNoteA = PdfAnnotation.TextNote(
+            id = "saved-a",
+            documentId = "doc-a",
+            pageIndex = 0,
+            position = NormalizedPoint(0.2f, 0.2f),
+            text = "Nota A",
+            colorArgb = AnnotationPalette.INK_BLACK,
+            fontSizeRatio = 0.028f,
+            zOrder = 0,
+            createdAt = 100L,
+            updatedAt = 100L
+        )
+        val savedNoteB = PdfAnnotation.TextNote(
+            id = "saved-b",
+            documentId = "doc-b",
+            pageIndex = 0,
+            position = NormalizedPoint(0.3f, 0.3f),
+            text = "Nota B",
+            colorArgb = AnnotationPalette.PEN_BLUE,
+            fontSizeRatio = 0.028f,
+            zOrder = 0,
+            createdAt = 200L,
+            updatedAt = 200L
+        )
+        annotationRepository.seed(savedNoteA, savedNoteB)
+
+        val uriA = mockk<Uri>(relaxed = true)
+        every { uriA.toString() } returns "content://docs/slow-a.pdf"
+        every { uriA.lastPathSegment } returns "slow-a.pdf"
+        val docA = PdfDocument(
+            uri = uriA,
+            fileName = "slow-a.pdf",
+            pageCount = 10,
+            fileSizeBytes = 4096L,
+            pageAspectRatios = List(10) { 0.75f }
+        )
+        val recordA = PdfDocumentRecord.createSanitized(
+            id = "doc-a",
+            documentUri = "content://docs/slow-a.pdf",
+            fileName = "slow-a.pdf",
+            pageCount = 10,
+            preferredSpeedPxPerSec = 220f,
+            lastAccessedAt = 1000L
+        )
+        val slowAGate = CompletableDeferred<Result<PdfDocument>>()
+        coEvery { pdfRepository.openDocument(uriA) } coAnswers {
+            // Simulate a repository call that finishes even after cancellation (non-cancellable I/O)
+            withContext(NonCancellable) { slowAGate.await() }
+        }
+        coEvery { documentStore.registerOrOpenDocument("content://docs/slow-a.pdf", "slow-a.pdf", 10, any()) } returns recordA
+
+        val uriB = stubDocument(
+            docId = "doc-b",
+            uriString = "content://docs/fast-b.pdf",
+            fileName = "fast-b.pdf",
+            pageCount = 4
+        )
+
+        // Start slow A, then rapidly start fast B before A completes
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriA))
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.viewState.value.isLoading)
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriB))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(viewModel.viewState.value.isLoading)
+        assertEquals("doc-b", viewModel.viewState.value.activeDocumentId)
+        assertEquals("fast-b.pdf", viewModel.viewState.value.document?.fileName)
+        assertEquals(listOf("saved-b"), viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id })
+
+        // User annotates B while stale A is still finishing in the background
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.5f, 0.5f)))
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(2, viewModel.viewState.value.annotations.annotationsForPage(0).size)
+        assertTrue(viewModel.viewState.value.annotations.canUndo)
+
+        // Stale A finally resolves with Result.success(docA)
+        slowAGate.complete(Result.success(docA))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // B's document, activeDocumentId, annotations and undo history must remain completely untouched
+        val stateAfterStaleA = viewModel.viewState.value
+        assertEquals("doc-b", stateAfterStaleA.activeDocumentId)
+        assertEquals("fast-b.pdf", stateAfterStaleA.document?.fileName)
+        assertEquals(4, stateAfterStaleA.totalPages)
+        assertEquals(ReaderErrorState.None, stateAfterStaleA.error)
+        assertEquals(2, stateAfterStaleA.annotations.annotationsForPage(0).size)
+        assertTrue(stateAfterStaleA.annotations.canUndo)
+
+        // Undo reverts only the stroke added on B, preserving savedNoteB
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf("saved-b"), viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id })
+    }
+
+    @Test
+    fun openDocument_staleFailureAfterFastB_doesNotOverwriteBWithError() = runTest {
+        val uriA = mockk<Uri>(relaxed = true)
+        every { uriA.toString() } returns "content://docs/slow-fail-a.pdf"
+        every { uriA.lastPathSegment } returns "slow-fail-a.pdf"
+        val slowAGate = CompletableDeferred<Result<PdfDocument>>()
+        coEvery { pdfRepository.openDocument(uriA) } coAnswers {
+            withContext(NonCancellable) { slowAGate.await() }
+        }
+
+        val uriB = stubDocument(
+            docId = "doc-b",
+            uriString = "content://docs/fast-b.pdf",
+            fileName = "fast-b.pdf",
+            pageCount = 3
+        )
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriA))
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriB))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals("doc-b", viewModel.viewState.value.activeDocumentId)
+
+        slowAGate.complete(Result.failure(IOException("Stale I/O failure")))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("doc-b", viewModel.viewState.value.activeDocumentId)
+        assertEquals("fast-b.pdf", viewModel.viewState.value.document?.fileName)
+        assertEquals(ReaderErrorState.None, viewModel.viewState.value.error)
+        assertFalse(viewModel.viewState.value.isLoading)
+    }
+
+    @Test
+    fun openDocument_cancellationException_propagatesWithoutEmittingSpuriousError() = runTest {
+        // Case 1: Cancellable slow openDocument(A) cancelled by openDocument(B)
+        val uriA = mockk<Uri>(relaxed = true)
+        every { uriA.toString() } returns "content://docs/cancellable-a.pdf"
+        val cancellableGate = CompletableDeferred<Result<PdfDocument>>()
+        coEvery { pdfRepository.openDocument(uriA) } coAnswers { cancellableGate.await() }
+
+        val uriB = stubDocument(
+            docId = "doc-b",
+            uriString = "content://docs/ok-b.pdf",
+            fileName = "ok-b.pdf",
+            pageCount = 2
+        )
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriA))
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(viewModel.viewState.value.isLoading)
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriB))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("doc-b", viewModel.viewState.value.activeDocumentId)
+        assertEquals(ReaderErrorState.None, viewModel.viewState.value.error)
+        assertFalse(viewModel.viewState.value.isLoading)
+
+        // Case 2: Repository throws CancellationException directly
+        val uriThrowCancel = mockk<Uri>(relaxed = true)
+        every { uriThrowCancel.toString() } returns "content://docs/throw-cancel.pdf"
+        coEvery { pdfRepository.openDocument(uriThrowCancel) } throws CancellationException("Cancelled directly")
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriThrowCancel))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(ReaderErrorState.None, viewModel.viewState.value.error)
+        assertFalse(viewModel.viewState.value.isLoading)
+
+        // Case 3: Repository returns Result.failure(CancellationException)
+        val uriWrappedCancel = mockk<Uri>(relaxed = true)
+        every { uriWrappedCancel.toString() } returns "content://docs/wrapped-cancel.pdf"
+        coEvery { pdfRepository.openDocument(uriWrappedCancel) } returns Result.failure(CancellationException("Wrapped cancel"))
+
+        viewModel.onIntent(ReaderIntent.OpenDocument(uriWrappedCancel))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(ReaderErrorState.None, viewModel.viewState.value.error)
+        assertFalse(viewModel.viewState.value.isLoading)
     }
 
     private class FakeAnnotationRepository : AnnotationRepository {
