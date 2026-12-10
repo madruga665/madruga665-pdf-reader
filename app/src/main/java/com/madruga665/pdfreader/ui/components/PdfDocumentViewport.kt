@@ -28,10 +28,12 @@ import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.core.annotations.NormalizedPoint
 import com.madruga665.pdfreader.core.annotations.ShapeKind
 import com.madruga665.pdfreader.core.annotations.StrokeKind
+import com.madruga665.pdfreader.core.annotations.StylusInputPolicy
 import com.madruga665.pdfreader.core.engine.AutoScrollEngine
 import com.madruga665.pdfreader.core.model.PdfDocument
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.ui.reader.ReaderAnnotationState
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 @Composable
@@ -54,6 +56,7 @@ fun PdfDocumentViewport(
     onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit = { _, _, _, _ -> },
     onEraseAt: (pageIndex: Int, previousPoint: NormalizedPoint?, currentPoint: NormalizedPoint, pageAspectRatio: Float) -> Unit = { _, _, _, _ -> },
     onFinishEraseGesture: () -> Unit = {},
+    onCancelEraseGesture: () -> Unit = {},
     onCreateTextNote: (pageIndex: Int, position: NormalizedPoint) -> Unit = { _, _ -> },
     onEditTextNote: (annotationId: String) -> Unit = {},
     onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit = { _, _ -> },
@@ -115,6 +118,21 @@ fun PdfDocumentViewport(
         }
     }
 
+    // Reactive palm-cooldown window (RN-03, CA-02): clears isInPalmCooldown after PALM_COOLDOWN_MS
+    // so LazyColumn userScrollEnabled unlocks automatically without intermediate pointer events.
+    LaunchedEffect(
+        gestureCoordinator,
+        gestureCoordinator.lastStylusUpTimeMs,
+        gestureCoordinator.stylusUpEventToken,
+        gestureCoordinator.isInPalmCooldown
+    ) {
+        if (gestureCoordinator.isInPalmCooldown) {
+            val expectedToken = gestureCoordinator.stylusUpEventToken
+            delay(StylusInputPolicy.PALM_COOLDOWN_MS)
+            gestureCoordinator.clearPalmCooldown(expectedToken = expectedToken)
+        }
+    }
+
     val isUserScrollEnabled = !gestureCoordinator.shouldBlockViewportScroll(
         isFingerDrawingEnabled = annotationState.isFingerDrawingEnabled
     )
@@ -145,6 +163,7 @@ fun PdfDocumentViewport(
 
                         if (!hasStylus &&
                             !gestureCoordinator.isStylusStrokeActive &&
+                            !gestureCoordinator.isInPalmCooldown &&
                             touchChanges.size >= 2
                         ) {
                             val zoom = event.calculateZoom()
@@ -206,6 +225,7 @@ fun PdfDocumentViewport(
                     onCommitShape = onCommitShape,
                     onEraseAt = onEraseAt,
                     onFinishEraseGesture = onFinishEraseGesture,
+                    onCancelEraseGesture = onCancelEraseGesture,
                     onCreateTextNote = onCreateTextNote,
                     onEditTextNote = onEditTextNote,
                     onMoveTextNote = onMoveTextNote

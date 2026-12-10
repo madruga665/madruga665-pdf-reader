@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,11 +32,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.core.annotations.AnnotationConstraints
 import com.madruga665.pdfreader.core.annotations.AnnotationCoordinateMapper
 import com.madruga665.pdfreader.core.annotations.AnnotationGeometry
+import com.madruga665.pdfreader.core.annotations.AnnotationHitTester
 import com.madruga665.pdfreader.core.annotations.AnnotationTool
 import com.madruga665.pdfreader.core.annotations.AnnotationToolPreferences
 import com.madruga665.pdfreader.core.annotations.InputPointerType
@@ -71,10 +76,18 @@ import kotlin.math.roundToInt
  */
 @Stable
 class AnnotationGestureCoordinatorState {
+    private val activeTouchPointersByPage = mutableMapOf<Int, Set<PointerId>>()
+
     var isStylusStrokeActive by mutableStateOf(false)
         private set
 
     var lastStylusUpTimeMs by mutableLongStateOf(0L)
+        private set
+
+    var isInPalmCooldown by mutableStateOf(false)
+        private set
+
+    var stylusUpEventToken by mutableLongStateOf(0L)
         private set
 
     var isFingerGestureActive by mutableStateOf(false)
@@ -88,18 +101,50 @@ class AnnotationGestureCoordinatorState {
 
     fun onStylusDown() {
         isStylusStrokeActive = true
+        isInPalmCooldown = false
     }
 
     fun onStylusUp(nowMs: Long) {
         isStylusStrokeActive = false
         lastStylusUpTimeMs = nowMs
+        isInPalmCooldown = true
+        stylusUpEventToken += 1L
+    }
+
+    fun clearPalmCooldown(expectedToken: Long? = null) {
+        if (expectedToken == null || stylusUpEventToken == expectedToken) {
+            isInPalmCooldown = false
+        }
+    }
+
+    fun cancelActiveStylusStroke() {
+        isStylusStrokeActive = false
+        isInPalmCooldown = false
     }
 
     fun updateFingerGestureActive(active: Boolean) {
         isFingerGestureActive = active
     }
 
+    fun updatePageActiveTouchPointers(
+        pageIndex: Int,
+        pressedTouchPointerIds: Set<PointerId>
+    ): Int {
+        if (pressedTouchPointerIds.isEmpty()) {
+            activeTouchPointersByPage.remove(pageIndex)
+        } else {
+            activeTouchPointersByPage[pageIndex] = pressedTouchPointerIds
+        }
+        return recalculateActiveTouchCount()
+    }
+
+    fun clearTouchPointersForPage(pageIndex: Int): Int {
+        activeTouchPointersByPage.remove(pageIndex)
+        return recalculateActiveTouchCount()
+    }
+
     fun updateActiveTouchCount(count: Int) {
+        activeTouchPointersByPage.clear()
         activeTouchPointerCount = count.coerceAtLeast(0)
     }
 
@@ -108,22 +153,51 @@ class AnnotationGestureCoordinatorState {
         return (nowMs - lastStylusUpTimeMs).coerceAtLeast(0L)
     }
 
+    /**
+     * Reactive Compose-safe check that reads only SnapshotState fields without calling
+     * [System.currentTimeMillis] during composition.
+     */
     fun shouldBlockViewportScroll(
-        isFingerDrawingEnabled: Boolean,
-        nowMs: Long = System.currentTimeMillis()
+        isFingerDrawingEnabled: Boolean
     ): Boolean = StylusInputPolicy.shouldBlockViewportScroll(
         isFingerDrawingEnabled = isFingerDrawingEnabled,
         isStylusStrokeActive = isStylusStrokeActive,
-        millisSinceLastStylusUp = millisSinceLastStylusUp(nowMs),
+        millisSinceLastStylusUp = if (isInPalmCooldown) 0L else StylusInputPolicy.PALM_COOLDOWN_MS,
         activeTouchPointerCount = activeTouchPointerCount
     )
+
+    /**
+     * Deterministic clock-based overload for unit tests and non-composable callers.
+     */
+    fun shouldBlockViewportScroll(
+        isFingerDrawingEnabled: Boolean,
+        nowMs: Long
+    ): Boolean = StylusInputPolicy.shouldBlockViewportScroll(
+        isFingerDrawingEnabled = isFingerDrawingEnabled,
+        isStylusStrokeActive = isStylusStrokeActive,
+        millisSinceLastStylusUp = if (isInPalmCooldown) {
+            millisSinceLastStylusUp(nowMs)
+        } else {
+            StylusInputPolicy.PALM_COOLDOWN_MS
+        },
+        activeTouchPointerCount = activeTouchPointerCount
+    )
+
+    private fun recalculateActiveTouchCount(): Int {
+        val union = HashSet<PointerId>()
+        for (ids in activeTouchPointersByPage.values) {
+            union.addAll(ids)
+        }
+        activeTouchPointerCount = union.size
+        return activeTouchPointerCount
+    }
 }
 
 @Composable
 fun rememberAnnotationGestureCoordinatorState(): AnnotationGestureCoordinatorState =
     remember { AnnotationGestureCoordinatorState() }
 
-private data class LiveStrokeDraft(
+internal data class LiveStrokeDraft(
     val kind: StrokeKind,
     val colorArgb: Int,
     val strokeWidthRatio: Float,
@@ -131,7 +205,7 @@ private data class LiveStrokeDraft(
     val points: List<NormalizedPoint>
 )
 
-private data class LiveShapeDraft(
+internal data class LiveShapeDraft(
     val kind: ShapeKind,
     val colorArgb: Int,
     val strokeWidthRatio: Float,
@@ -139,12 +213,12 @@ private data class LiveShapeDraft(
     val end: NormalizedPoint
 )
 
-private data class DraggingTextNoteDraft(
+internal data class DraggingTextNoteDraft(
     val annotationId: String,
     val position: NormalizedPoint
 )
 
-private data class HoverIndicatorState(
+internal data class HoverIndicatorState(
     val positionPx: Offset,
     val isEraserPreview: Boolean
 )
@@ -194,6 +268,604 @@ private sealed interface ActivePageGesture {
     ) : ActivePageGesture
 }
 
+internal class AnnotationPageGestureSession(
+    private val pageIndex: Int,
+    private val coordinatorState: AnnotationGestureCoordinatorState,
+    private val onInteractionStart: () -> Unit,
+    private val onCommitStroke: (pageIndex: Int, kind: StrokeKind, points: List<NormalizedPoint>) -> Unit,
+    private val onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit,
+    private val onEraseAt: (pageIndex: Int, previousPoint: NormalizedPoint?, currentPoint: NormalizedPoint, pageAspectRatio: Float) -> Unit,
+    private val onFinishEraseGesture: () -> Unit,
+    private val onCancelEraseGesture: () -> Unit = {},
+    private val onCreateTextNote: (pageIndex: Int, position: NormalizedPoint) -> Unit,
+    private val onEditTextNote: (annotationId: String) -> Unit,
+    private val onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit,
+    private val onLiveStrokeDraftChanged: (LiveStrokeDraft?) -> Unit = {},
+    private val onLiveShapeDraftChanged: (LiveShapeDraft?) -> Unit = {},
+    private val onDraggingTextDraftChanged: (DraggingTextNoteDraft?) -> Unit = {},
+    private val onHoverIndicatorChanged: (HoverIndicatorState?) -> Unit = {},
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private var activeGesture: ActivePageGesture? = null
+
+    val hasActiveGesture: Boolean
+        get() = activeGesture != null
+
+    fun onCoordinatorStateChanged(isFingerDrawingEnabled: Boolean) {
+        val current = activeGesture ?: return
+        if (current.isFinger &&
+            StylusInputPolicy.shouldCancelActiveFingerStroke(
+                isFingerDrawingEnabled = isFingerDrawingEnabled,
+                activeTouchPointerCount = coordinatorState.activeTouchPointerCount,
+                isStylusPresent = coordinatorState.isStylusStrokeActive
+            )
+        ) {
+            cancelActiveGesture(revertErase = true, isDisposal = false)
+        }
+    }
+
+    fun dispose() {
+        if (activeGesture != null) {
+            cancelActiveGesture(revertErase = false, isDisposal = true)
+        }
+        coordinatorState.clearTouchPointersForPage(pageIndex)
+        onHoverIndicatorChanged(null)
+    }
+
+    fun onPointerEvent(
+        changes: List<PointerInputChange>,
+        eventType: PointerEventType,
+        buttons: PointerButtons,
+        widthPx: Float,
+        heightPx: Float,
+        touchSlop: Float,
+        annotations: List<PdfAnnotation>,
+        selectedTool: AnnotationTool,
+        toolPreferences: AnnotationToolPreferences,
+        isFingerDrawingEnabled: Boolean
+    ) {
+        val touchChanges = changes.filter { it.type == PointerType.Touch }
+        val pressedTouchChanges = touchChanges.filter { it.pressed }
+        val globalTouchCount = if (touchChanges.isNotEmpty()) {
+            coordinatorState.updatePageActiveTouchPointers(
+                pageIndex = pageIndex,
+                pressedTouchPointerIds = pressedTouchChanges.mapTo(HashSet()) { it.id }
+            )
+        } else {
+            coordinatorState.activeTouchPointerCount
+        }
+
+        val stylusChange = changes.firstOrNull {
+            it.type == PointerType.Stylus || it.type == PointerType.Eraser
+        }
+
+        if (stylusChange != null) {
+            val inputType = toInputPointerType(stylusChange.type)
+            val nowMs = clockMs()
+            val sideButtonPressed = isStylusSideButtonPressed(
+                pointerType = stylusChange.type,
+                buttons = buttons
+            )
+            val decision = StylusInputPolicy.decide(
+                StylusInputSnapshot(
+                    pointerType = inputType,
+                    isPrimaryPressed = stylusChange.pressed,
+                    isStylusSideButtonPressed = sideButtonPressed,
+                    activeTouchPointerCount = globalTouchCount,
+                    isFingerDrawingEnabled = isFingerDrawingEnabled,
+                    isStylusStrokeActive = coordinatorState.isStylusStrokeActive,
+                    millisSinceLastStylusUp = coordinatorState.millisSinceLastStylusUp(nowMs),
+                    selectedTool = selectedTool
+                )
+            )
+
+            when (decision) {
+                is PointerRoutingDecision.Hover -> {
+                    val current = activeGesture
+                    if (current != null && !current.isFinger) {
+                        commitActiveGesture(nowMs)
+                    }
+                    onHoverIndicatorChanged(
+                        if (eventType == PointerEventType.Exit) {
+                            null
+                        } else {
+                            HoverIndicatorState(
+                                positionPx = stylusChange.position,
+                                isEraserPreview = decision.isEraserPreview
+                            )
+                        }
+                    )
+                    consumeRejectedPalmTouches(
+                        changes = changes,
+                        isPalmRejectionActive = StylusInputPolicy.isPalmRejectionActive(
+                            isStylusStrokeActive = coordinatorState.isStylusStrokeActive,
+                            millisSinceLastStylusUp = coordinatorState.millisSinceLastStylusUp(nowMs)
+                        )
+                    )
+                }
+
+                is PointerRoutingDecision.Annotate -> {
+                    onHoverIndicatorChanged(null)
+
+                    // Reject concurrent palm / finger touches while stylus is down (RN-03).
+                    consumeRejectedPalmTouches(changes = changes, isPalmRejectionActive = true)
+
+                    val current = activeGesture
+                    if (current != null && current.isFinger &&
+                        StylusInputPolicy.shouldCancelActiveFingerStroke(
+                            isFingerDrawingEnabled = isFingerDrawingEnabled,
+                            activeTouchPointerCount = globalTouchCount,
+                            isStylusPresent = true
+                        )
+                    ) {
+                        cancelActiveGesture(revertErase = true, isDisposal = false)
+                    }
+
+                    val stylusPressure = extractStylusPressure(stylusChange.pressure)
+                    val postCancel = activeGesture
+                    if (postCancel == null) {
+                        startGesture(
+                            pointerId = stylusChange.id,
+                            isFinger = false,
+                            effectiveTool = decision.effectiveTool,
+                            isTemporaryEraser = decision.isTemporaryEraser,
+                            position = stylusChange.position,
+                            pressure = stylusPressure,
+                            widthPx = widthPx,
+                            heightPx = heightPx,
+                            annotations = annotations,
+                            toolPreferences = toolPreferences
+                        )
+                    } else if (postCancel.pointerId == stylusChange.id) {
+                        // Handle mid-gesture side-button toggle to/from temporary eraser (RN-08, RF-09).
+                        if (decision.effectiveTool == AnnotationTool.ERASER &&
+                            postCancel !is ActivePageGesture.Erasing
+                        ) {
+                            commitActiveGesture(nowMs)
+                            startGesture(
+                                pointerId = stylusChange.id,
+                                isFinger = false,
+                                effectiveTool = AnnotationTool.ERASER,
+                                isTemporaryEraser = decision.isTemporaryEraser,
+                                position = stylusChange.position,
+                                pressure = null,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                annotations = annotations,
+                                toolPreferences = toolPreferences
+                            )
+                        } else if (postCancel is ActivePageGesture.Erasing &&
+                            postCancel.isTemporaryEraser &&
+                            decision.effectiveTool != AnnotationTool.ERASER
+                        ) {
+                            commitActiveGesture(nowMs)
+                            startGesture(
+                                pointerId = stylusChange.id,
+                                isFinger = false,
+                                effectiveTool = decision.effectiveTool,
+                                isTemporaryEraser = false,
+                                position = stylusChange.position,
+                                pressure = stylusPressure,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                annotations = annotations,
+                                toolPreferences = toolPreferences
+                            )
+                        } else {
+                            updateActiveGesture(
+                                position = stylusChange.position,
+                                pressure = stylusPressure,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                touchSlop = touchSlop
+                            )
+                        }
+                    }
+                    stylusChange.consume()
+                }
+
+                PointerRoutingDecision.RejectPalm,
+                PointerRoutingDecision.PassToViewportNavigation -> Unit
+            }
+            return
+        }
+
+        // Clear hover on exit when no stylus pointer is in the event
+        if (eventType == PointerEventType.Exit) {
+            onHoverIndicatorChanged(null)
+        }
+
+        // Touch-only handling
+        if (touchChanges.isEmpty()) return
+
+        val current = activeGesture
+        if (current != null && !current.isFinger) {
+            // Stylus is active; consume any lingering touch/palm changes without touching stylus gesture.
+            consumeRejectedPalmTouches(changes = touchChanges, isPalmRejectionActive = true)
+            return
+        }
+
+        if (current != null && current.isFinger) {
+            if (StylusInputPolicy.shouldCancelActiveFingerStroke(
+                    isFingerDrawingEnabled = isFingerDrawingEnabled,
+                    activeTouchPointerCount = globalTouchCount,
+                    isStylusPresent = false
+                )
+            ) {
+                // Transition from 1 finger to 2+ fingers (or disabled finger mode):
+                // discard draft / cancel pending erase and let viewport handle pinch/scroll (RN-04).
+                cancelActiveGesture(revertErase = true, isDisposal = false)
+                return
+            }
+
+            val tracked = touchChanges.firstOrNull { it.id == current.pointerId }
+            if (tracked != null) {
+                if (tracked.pressed) {
+                    updateActiveGesture(
+                        position = tracked.position,
+                        pressure = null,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        touchSlop = touchSlop
+                    )
+                } else {
+                    commitActiveGesture(clockMs())
+                }
+                tracked.consume()
+            } else if (pressedTouchChanges.isEmpty()) {
+                commitActiveGesture(clockMs())
+            }
+            return
+        }
+
+        // No active gesture yet — route touch via StylusInputPolicy.
+        val nowMs = clockMs()
+        val decision = StylusInputPolicy.decide(
+            StylusInputSnapshot(
+                pointerType = InputPointerType.TOUCH,
+                isPrimaryPressed = pressedTouchChanges.isNotEmpty(),
+                isStylusSideButtonPressed = false,
+                activeTouchPointerCount = globalTouchCount,
+                isFingerDrawingEnabled = isFingerDrawingEnabled,
+                isStylusStrokeActive = coordinatorState.isStylusStrokeActive,
+                millisSinceLastStylusUp = coordinatorState.millisSinceLastStylusUp(nowMs),
+                selectedTool = selectedTool
+            )
+        )
+
+        when (decision) {
+            PointerRoutingDecision.RejectPalm -> {
+                consumeRejectedPalmTouches(changes = touchChanges, isPalmRejectionActive = true)
+            }
+
+            PointerRoutingDecision.PassToViewportNavigation -> {
+                // Leave unconsumed so LazyColumn scroll, pinch-to-zoom, and tap toggle work natively.
+            }
+
+            is PointerRoutingDecision.Annotate -> {
+                val primaryTouch = pressedTouchChanges.firstOrNull()
+                if (primaryTouch != null &&
+                    (primaryTouch.changedToDownIgnoreConsumed() || eventType == PointerEventType.Press)
+                ) {
+                    startGesture(
+                        pointerId = primaryTouch.id,
+                        isFinger = true,
+                        effectiveTool = decision.effectiveTool,
+                        isTemporaryEraser = false,
+                        position = primaryTouch.position,
+                        pressure = null,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        annotations = annotations,
+                        toolPreferences = toolPreferences
+                    )
+                    primaryTouch.consume()
+                }
+            }
+
+            is PointerRoutingDecision.Hover -> Unit
+        }
+    }
+
+    private fun currentAspectRatio(widthPx: Float, heightPx: Float): Float =
+        if (widthPx > 0f && heightPx > 0f) widthPx / heightPx else 0.75f
+
+    private fun toNormalized(
+        position: Offset,
+        pressure: Float?,
+        widthPx: Float,
+        heightPx: Float
+    ): NormalizedPoint = AnnotationCoordinateMapper.toNormalized(
+        pxX = position.x,
+        pxY = position.y,
+        pageWidthPx = widthPx,
+        pageHeightPx = heightPx,
+        pressure = pressure
+    )
+
+    private fun clearVisualDrafts() {
+        onLiveStrokeDraftChanged(null)
+        onLiveShapeDraftChanged(null)
+        onDraggingTextDraftChanged(null)
+    }
+
+    private fun cancelActiveGesture(revertErase: Boolean, isDisposal: Boolean) {
+        val gesture = activeGesture ?: return
+        if (gesture is ActivePageGesture.Erasing) {
+            if (revertErase) {
+                onCancelEraseGesture()
+            } else {
+                onFinishEraseGesture()
+            }
+        }
+        if (gesture.isFinger) {
+            coordinatorState.updateFingerGestureActive(false)
+        } else if (isDisposal) {
+            coordinatorState.cancelActiveStylusStroke()
+        } else {
+            coordinatorState.onStylusUp(clockMs())
+        }
+        activeGesture = null
+        clearVisualDrafts()
+    }
+
+    private fun commitActiveGesture(nowMs: Long) {
+        val gesture = activeGesture ?: return
+        when (gesture) {
+            is ActivePageGesture.DrawingStroke -> {
+                if (gesture.points.isNotEmpty()) {
+                    onCommitStroke(pageIndex, gesture.kind, gesture.points.toList())
+                }
+            }
+
+            is ActivePageGesture.DrawingShape -> {
+                val dragDist = hypot(
+                    (gesture.endPx.x - gesture.startPx.x).toDouble(),
+                    (gesture.endPx.y - gesture.startPx.y).toDouble()
+                ).toFloat()
+                if (dragDist >= MIN_SHAPE_DRAG_PX) {
+                    onCommitShape(pageIndex, gesture.kind, gesture.start, gesture.end)
+                }
+            }
+
+            is ActivePageGesture.Erasing -> {
+                onFinishEraseGesture()
+            }
+
+            is ActivePageGesture.InteractingText -> {
+                val existing = gesture.existingNote
+                if (existing != null) {
+                    if (gesture.isDragging) {
+                        onMoveTextNote(existing.id, gesture.currentPosition)
+                    } else {
+                        onEditTextNote(existing.id)
+                    }
+                } else {
+                    onCreateTextNote(pageIndex, gesture.currentPosition)
+                }
+            }
+        }
+
+        if (gesture.isFinger) {
+            coordinatorState.updateFingerGestureActive(false)
+        } else {
+            coordinatorState.onStylusUp(nowMs)
+        }
+        activeGesture = null
+        clearVisualDrafts()
+    }
+
+    private fun startGesture(
+        pointerId: PointerId,
+        isFinger: Boolean,
+        effectiveTool: AnnotationTool,
+        isTemporaryEraser: Boolean,
+        position: Offset,
+        pressure: Float?,
+        widthPx: Float,
+        heightPx: Float,
+        annotations: List<PdfAnnotation>,
+        toolPreferences: AnnotationToolPreferences
+    ) {
+        onInteractionStart()
+        if (isFinger) {
+            coordinatorState.updateFingerGestureActive(true)
+        } else {
+            coordinatorState.onStylusDown()
+        }
+
+        val normPoint = toNormalized(position, pressure, widthPx, heightPx)
+        val style = toolPreferences.forTool(effectiveTool)
+
+        activeGesture = when (effectiveTool) {
+            AnnotationTool.PEN -> {
+                val pts = mutableListOf(normPoint)
+                onLiveStrokeDraftChanged(
+                    LiveStrokeDraft(
+                        kind = StrokeKind.PEN,
+                        colorArgb = style.colorArgb,
+                        strokeWidthRatio = style.strokeWidthRatio,
+                        opacity = AnnotationConstraints.PEN_DEFAULT_OPACITY,
+                        points = pts.toList()
+                    )
+                )
+                ActivePageGesture.DrawingStroke(
+                    pointerId = pointerId,
+                    isFinger = isFinger,
+                    kind = StrokeKind.PEN,
+                    colorArgb = style.colorArgb,
+                    strokeWidthRatio = style.strokeWidthRatio,
+                    opacity = AnnotationConstraints.PEN_DEFAULT_OPACITY,
+                    points = pts
+                )
+            }
+
+            AnnotationTool.HIGHLIGHTER -> {
+                val pts = mutableListOf(normPoint.copy(pressure = null))
+                onLiveStrokeDraftChanged(
+                    LiveStrokeDraft(
+                        kind = StrokeKind.HIGHLIGHTER,
+                        colorArgb = style.colorArgb,
+                        strokeWidthRatio = style.strokeWidthRatio,
+                        opacity = AnnotationConstraints.HIGHLIGHTER_DEFAULT_OPACITY,
+                        points = pts.toList()
+                    )
+                )
+                ActivePageGesture.DrawingStroke(
+                    pointerId = pointerId,
+                    isFinger = isFinger,
+                    kind = StrokeKind.HIGHLIGHTER,
+                    colorArgb = style.colorArgb,
+                    strokeWidthRatio = style.strokeWidthRatio,
+                    opacity = AnnotationConstraints.HIGHLIGHTER_DEFAULT_OPACITY,
+                    points = pts
+                )
+            }
+
+            AnnotationTool.LINE,
+            AnnotationTool.ARROW,
+            AnnotationTool.RECTANGLE,
+            AnnotationTool.ELLIPSE -> {
+                val shapeKind = effectiveTool.toShapeKindOrNull() ?: ShapeKind.LINE
+                val cleanNorm = normPoint.copy(pressure = null)
+                onLiveShapeDraftChanged(
+                    LiveShapeDraft(
+                        kind = shapeKind,
+                        colorArgb = style.colorArgb,
+                        strokeWidthRatio = style.strokeWidthRatio,
+                        start = cleanNorm,
+                        end = cleanNorm
+                    )
+                )
+                ActivePageGesture.DrawingShape(
+                    pointerId = pointerId,
+                    isFinger = isFinger,
+                    kind = shapeKind,
+                    colorArgb = style.colorArgb,
+                    strokeWidthRatio = style.strokeWidthRatio,
+                    start = cleanNorm,
+                    end = cleanNorm,
+                    startPx = position,
+                    endPx = position
+                )
+            }
+
+            AnnotationTool.ERASER -> {
+                val cleanNorm = normPoint.copy(pressure = null)
+                onEraseAt(pageIndex, null, cleanNorm, currentAspectRatio(widthPx, heightPx))
+                ActivePageGesture.Erasing(
+                    pointerId = pointerId,
+                    isFinger = isFinger,
+                    isTemporaryEraser = isTemporaryEraser,
+                    lastPoint = cleanNorm
+                )
+            }
+
+            AnnotationTool.TEXT -> {
+                val cleanNorm = normPoint.copy(pressure = null)
+                val hitNote = AnnotationHitTester.findTopmostTextNoteAt(
+                    annotations = annotations,
+                    point = cleanNorm,
+                    pageAspectRatio = currentAspectRatio(widthPx, heightPx)
+                )
+                ActivePageGesture.InteractingText(
+                    pointerId = pointerId,
+                    isFinger = isFinger,
+                    existingNote = hitNote,
+                    grabOffsetNormX = if (hitNote != null) cleanNorm.x - hitNote.position.x else 0f,
+                    grabOffsetNormY = if (hitNote != null) cleanNorm.y - hitNote.position.y else 0f,
+                    downPx = position,
+                    currentPosition = hitNote?.position ?: cleanNorm,
+                    isDragging = false
+                )
+            }
+        }
+    }
+
+    private fun updateActiveGesture(
+        position: Offset,
+        pressure: Float?,
+        widthPx: Float,
+        heightPx: Float,
+        touchSlop: Float
+    ) {
+        val gesture = activeGesture ?: return
+        when (gesture) {
+            is ActivePageGesture.DrawingStroke -> {
+                val nextPoint = toNormalized(
+                    position = position,
+                    pressure = if (gesture.kind == StrokeKind.PEN) pressure else null,
+                    widthPx = widthPx,
+                    heightPx = heightPx
+                )
+                val last = gesture.points.lastOrNull()
+                if (last == null ||
+                    abs(nextPoint.x - last.x) >= MIN_NORM_POINT_DELTA ||
+                    abs(nextPoint.y - last.y) >= MIN_NORM_POINT_DELTA
+                ) {
+                    gesture.points.add(nextPoint)
+                    onLiveStrokeDraftChanged(
+                        LiveStrokeDraft(
+                            kind = gesture.kind,
+                            colorArgb = gesture.colorArgb,
+                            strokeWidthRatio = gesture.strokeWidthRatio,
+                            opacity = gesture.opacity,
+                            points = gesture.points.toList()
+                        )
+                    )
+                }
+            }
+
+            is ActivePageGesture.DrawingShape -> {
+                val nextNorm = toNormalized(position, pressure = null, widthPx = widthPx, heightPx = heightPx)
+                gesture.end = nextNorm
+                gesture.endPx = position
+                onLiveShapeDraftChanged(
+                    LiveShapeDraft(
+                        kind = gesture.kind,
+                        colorArgb = gesture.colorArgb,
+                        strokeWidthRatio = gesture.strokeWidthRatio,
+                        start = gesture.start,
+                        end = nextNorm
+                    )
+                )
+            }
+
+            is ActivePageGesture.Erasing -> {
+                val nextNorm = toNormalized(position, pressure = null, widthPx = widthPx, heightPx = heightPx)
+                onEraseAt(pageIndex, gesture.lastPoint, nextNorm, currentAspectRatio(widthPx, heightPx))
+                gesture.lastPoint = nextNorm
+            }
+
+            is ActivePageGesture.InteractingText -> {
+                val existing = gesture.existingNote ?: return
+                val dist = hypot(
+                    (position.x - gesture.downPx.x).toDouble(),
+                    (position.y - gesture.downPx.y).toDouble()
+                ).toFloat()
+                if (!gesture.isDragging && dist >= touchSlop) {
+                    gesture.isDragging = true
+                }
+                if (gesture.isDragging) {
+                    val pointerNorm = toNormalized(position, pressure = null, widthPx = widthPx, heightPx = heightPx)
+                    val clampedPos = NormalizedPoint.clamped(
+                        x = pointerNorm.x - gesture.grabOffsetNormX,
+                        y = pointerNorm.y - gesture.grabOffsetNormY,
+                        pressure = null
+                    )
+                    gesture.currentPosition = clampedPos
+                    onDraggingTextDraftChanged(
+                        DraggingTextNoteDraft(
+                            annotationId = existing.id,
+                            position = clampedPos
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * Standalone per-page annotation overlay rendered directly inside each PDF page item.
  *
@@ -219,6 +891,7 @@ fun AnnotationPageOverlay(
     onEditTextNote: (annotationId: String) -> Unit,
     onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit,
     modifier: Modifier = Modifier,
+    onCancelEraseGesture: () -> Unit = {},
     coordinatorState: AnnotationGestureCoordinatorState = rememberAnnotationGestureCoordinatorState(),
     clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -234,6 +907,7 @@ fun AnnotationPageOverlay(
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
     val latestOnEraseAt by rememberUpdatedState(onEraseAt)
     val latestOnFinishErase by rememberUpdatedState(onFinishEraseGesture)
+    val latestOnCancelErase by rememberUpdatedState(onCancelEraseGesture)
     val latestOnCreateText by rememberUpdatedState(onCreateTextNote)
     val latestOnEditText by rememberUpdatedState(onEditTextNote)
     val latestOnMoveText by rememberUpdatedState(onMoveTextNote)
@@ -244,6 +918,36 @@ fun AnnotationPageOverlay(
     var liveShapeDraft by remember(pageIndex) { mutableStateOf<LiveShapeDraft?>(null) }
     var draggingTextDraft by remember(pageIndex) { mutableStateOf<DraggingTextNoteDraft?>(null) }
     var hoverIndicator by remember(pageIndex) { mutableStateOf<HoverIndicatorState?>(null) }
+
+    val gestureSession = remember(pageIndex, coordinatorState) {
+        AnnotationPageGestureSession(
+            pageIndex = pageIndex,
+            coordinatorState = coordinatorState,
+            onInteractionStart = { latestOnInteractionStart() },
+            onCommitStroke = { page, kind, points -> latestOnCommitStroke(page, kind, points) },
+            onCommitShape = { page, kind, start, end -> latestOnCommitShape(page, kind, start, end) },
+            onEraseAt = { page, prev, curr, ratio -> latestOnEraseAt(page, prev, curr, ratio) },
+            onFinishEraseGesture = { latestOnFinishErase() },
+            onCancelEraseGesture = { latestOnCancelErase() },
+            onCreateTextNote = { page, pos -> latestOnCreateText(page, pos) },
+            onEditTextNote = { id -> latestOnEditText(id) },
+            onMoveTextNote = { id, pos -> latestOnMoveText(id, pos) },
+            onLiveStrokeDraftChanged = { liveStrokeDraft = it },
+            onLiveShapeDraftChanged = { liveShapeDraft = it },
+            onDraggingTextDraftChanged = { draggingTextDraft = it },
+            onHoverIndicatorChanged = { hoverIndicator = it },
+            clockMs = { latestClockMs() }
+        )
+    }
+
+    LaunchedEffect(
+        gestureSession,
+        coordinatorState.activeTouchPointerCount,
+        coordinatorState.isStylusStrokeActive,
+        isFingerDrawingEnabled
+    ) {
+        gestureSession.onCoordinatorStateChanged(isFingerDrawingEnabled = latestFingerEnabled)
+    }
 
     val orderedAnnotations = remember(annotations) {
         annotations.sortedWith(ANNOTATION_RENDER_ORDER)
@@ -262,475 +966,37 @@ fun AnnotationPageOverlay(
             .testTag("annotation_page_overlay_$pageIndex")
             .onSizeChanged { measured -> overlaySize = measured }
             .pointerInput(pageIndex, coordinatorState) {
-                var activeGesture: ActivePageGesture? = null
                 val touchSlop = viewConfiguration.touchSlop
-
-                fun currentWidthPx(): Float =
-                    if (overlaySize.width > 0) overlaySize.width.toFloat() else size.width.toFloat()
-
-                fun currentHeightPx(): Float =
-                    if (overlaySize.height > 0) overlaySize.height.toFloat() else size.height.toFloat()
-
-                fun currentAspectRatio(): Float {
-                    val w = currentWidthPx()
-                    val h = currentHeightPx()
-                    return if (w > 0f && h > 0f) w / h else 0.75f
-                }
-
-                fun toNormalized(position: Offset, pressure: Float?): NormalizedPoint =
-                    AnnotationCoordinateMapper.toNormalized(
-                        pxX = position.x,
-                        pxY = position.y,
-                        pageWidthPx = currentWidthPx(),
-                        pageHeightPx = currentHeightPx(),
-                        pressure = pressure
-                    )
-
-                fun clearVisualDrafts() {
-                    liveStrokeDraft = null
-                    liveShapeDraft = null
-                    draggingTextDraft = null
-                }
-
-                fun cancelActiveGesture(wasErasingNeedsFinish: Boolean = true) {
-                    val gesture = activeGesture ?: return
-                    if (gesture is ActivePageGesture.Erasing && wasErasingNeedsFinish) {
-                        latestOnFinishErase()
-                    }
-                    if (gesture.isFinger) {
-                        coordinatorState.updateFingerGestureActive(false)
-                    } else {
-                        coordinatorState.onStylusUp(latestClockMs())
-                    }
-                    activeGesture = null
-                    clearVisualDrafts()
-                }
-
-                fun commitActiveGesture() {
-                    val gesture = activeGesture ?: return
-                    when (gesture) {
-                        is ActivePageGesture.DrawingStroke -> {
-                            if (gesture.points.isNotEmpty()) {
-                                latestOnCommitStroke(pageIndex, gesture.kind, gesture.points.toList())
-                            }
-                        }
-
-                        is ActivePageGesture.DrawingShape -> {
-                            val dragDist = hypot(
-                                (gesture.endPx.x - gesture.startPx.x).toDouble(),
-                                (gesture.endPx.y - gesture.startPx.y).toDouble()
-                            ).toFloat()
-                            if (dragDist >= MIN_SHAPE_DRAG_PX) {
-                                latestOnCommitShape(pageIndex, gesture.kind, gesture.start, gesture.end)
-                            }
-                        }
-
-                        is ActivePageGesture.Erasing -> {
-                            latestOnFinishErase()
-                        }
-
-                        is ActivePageGesture.InteractingText -> {
-                            val existing = gesture.existingNote
-                            if (existing != null) {
-                                if (gesture.isDragging) {
-                                    latestOnMoveText(existing.id, gesture.currentPosition)
-                                } else {
-                                    latestOnEditText(existing.id)
-                                }
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val widthPx = if (overlaySize.width > 0) {
+                                overlaySize.width.toFloat()
                             } else {
-                                latestOnCreateText(pageIndex, gesture.currentPosition)
+                                size.width.toFloat()
                             }
-                        }
-                    }
-
-                    if (gesture.isFinger) {
-                        coordinatorState.updateFingerGestureActive(false)
-                    } else {
-                        coordinatorState.onStylusUp(latestClockMs())
-                    }
-                    activeGesture = null
-                    clearVisualDrafts()
-                }
-
-                fun startGesture(
-                    pointerId: PointerId,
-                    isFinger: Boolean,
-                    effectiveTool: AnnotationTool,
-                    isTemporaryEraser: Boolean,
-                    position: Offset,
-                    pressure: Float?
-                ) {
-                    latestOnInteractionStart()
-                    if (isFinger) {
-                        coordinatorState.updateFingerGestureActive(true)
-                    } else {
-                        coordinatorState.onStylusDown()
-                    }
-
-                    val normPoint = toNormalized(position, pressure)
-                    val style = latestToolPreferences.forTool(effectiveTool)
-
-                    activeGesture = when (effectiveTool) {
-                        AnnotationTool.PEN -> {
-                            val pts = mutableListOf(normPoint)
-                            liveStrokeDraft = LiveStrokeDraft(
-                                kind = StrokeKind.PEN,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                opacity = AnnotationConstraints.PEN_DEFAULT_OPACITY,
-                                points = pts.toList()
-                            )
-                            ActivePageGesture.DrawingStroke(
-                                pointerId = pointerId,
-                                isFinger = isFinger,
-                                kind = StrokeKind.PEN,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                opacity = AnnotationConstraints.PEN_DEFAULT_OPACITY,
-                                points = pts
-                            )
-                        }
-
-                        AnnotationTool.HIGHLIGHTER -> {
-                            val pts = mutableListOf(normPoint.copy(pressure = null))
-                            liveStrokeDraft = LiveStrokeDraft(
-                                kind = StrokeKind.HIGHLIGHTER,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                opacity = AnnotationConstraints.HIGHLIGHTER_DEFAULT_OPACITY,
-                                points = pts.toList()
-                            )
-                            ActivePageGesture.DrawingStroke(
-                                pointerId = pointerId,
-                                isFinger = isFinger,
-                                kind = StrokeKind.HIGHLIGHTER,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                opacity = AnnotationConstraints.HIGHLIGHTER_DEFAULT_OPACITY,
-                                points = pts
-                            )
-                        }
-
-                        AnnotationTool.LINE,
-                        AnnotationTool.ARROW,
-                        AnnotationTool.RECTANGLE,
-                        AnnotationTool.ELLIPSE -> {
-                            val shapeKind = effectiveTool.toShapeKindOrNull() ?: ShapeKind.LINE
-                            val cleanNorm = normPoint.copy(pressure = null)
-                            liveShapeDraft = LiveShapeDraft(
-                                kind = shapeKind,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                start = cleanNorm,
-                                end = cleanNorm
-                            )
-                            ActivePageGesture.DrawingShape(
-                                pointerId = pointerId,
-                                isFinger = isFinger,
-                                kind = shapeKind,
-                                colorArgb = style.colorArgb,
-                                strokeWidthRatio = style.strokeWidthRatio,
-                                start = cleanNorm,
-                                end = cleanNorm,
-                                startPx = position,
-                                endPx = position
-                            )
-                        }
-
-                        AnnotationTool.ERASER -> {
-                            val cleanNorm = normPoint.copy(pressure = null)
-                            latestOnEraseAt(pageIndex, null, cleanNorm, currentAspectRatio())
-                            ActivePageGesture.Erasing(
-                                pointerId = pointerId,
-                                isFinger = isFinger,
-                                isTemporaryEraser = isTemporaryEraser,
-                                lastPoint = cleanNorm
-                            )
-                        }
-
-                        AnnotationTool.TEXT -> {
-                            val cleanNorm = normPoint.copy(pressure = null)
-                            val hitNote = findTopmostTextNoteAt(
+                            val heightPx = if (overlaySize.height > 0) {
+                                overlaySize.height.toFloat()
+                            } else {
+                                size.height.toFloat()
+                            }
+                            gestureSession.onPointerEvent(
+                                changes = event.changes,
+                                eventType = event.type,
+                                buttons = event.buttons,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                touchSlop = touchSlop,
                                 annotations = latestAnnotations,
-                                point = cleanNorm,
-                                pageAspectRatio = currentAspectRatio()
-                            )
-                            ActivePageGesture.InteractingText(
-                                pointerId = pointerId,
-                                isFinger = isFinger,
-                                existingNote = hitNote,
-                                grabOffsetNormX = if (hitNote != null) cleanNorm.x - hitNote.position.x else 0f,
-                                grabOffsetNormY = if (hitNote != null) cleanNorm.y - hitNote.position.y else 0f,
-                                downPx = position,
-                                currentPosition = hitNote?.position ?: cleanNorm,
-                                isDragging = false
+                                selectedTool = latestSelectedTool,
+                                toolPreferences = latestToolPreferences,
+                                isFingerDrawingEnabled = latestFingerEnabled
                             )
                         }
                     }
-                }
-
-                fun updateActiveGesture(position: Offset, pressure: Float?) {
-                    val gesture = activeGesture ?: return
-                    when (gesture) {
-                        is ActivePageGesture.DrawingStroke -> {
-                            val nextPoint = toNormalized(
-                                position = position,
-                                pressure = if (gesture.kind == StrokeKind.PEN) pressure else null
-                            )
-                            val last = gesture.points.lastOrNull()
-                            if (last == null ||
-                                abs(nextPoint.x - last.x) >= MIN_NORM_POINT_DELTA ||
-                                abs(nextPoint.y - last.y) >= MIN_NORM_POINT_DELTA
-                            ) {
-                                gesture.points.add(nextPoint)
-                                liveStrokeDraft = LiveStrokeDraft(
-                                    kind = gesture.kind,
-                                    colorArgb = gesture.colorArgb,
-                                    strokeWidthRatio = gesture.strokeWidthRatio,
-                                    opacity = gesture.opacity,
-                                    points = gesture.points.toList()
-                                )
-                            }
-                        }
-
-                        is ActivePageGesture.DrawingShape -> {
-                            val nextNorm = toNormalized(position, pressure = null)
-                            gesture.end = nextNorm
-                            gesture.endPx = position
-                            liveShapeDraft = LiveShapeDraft(
-                                kind = gesture.kind,
-                                colorArgb = gesture.colorArgb,
-                                strokeWidthRatio = gesture.strokeWidthRatio,
-                                start = gesture.start,
-                                end = nextNorm
-                            )
-                        }
-
-                        is ActivePageGesture.Erasing -> {
-                            val nextNorm = toNormalized(position, pressure = null)
-                            latestOnEraseAt(pageIndex, gesture.lastPoint, nextNorm, currentAspectRatio())
-                            gesture.lastPoint = nextNorm
-                        }
-
-                        is ActivePageGesture.InteractingText -> {
-                            val existing = gesture.existingNote ?: return
-                            val dist = hypot(
-                                (position.x - gesture.downPx.x).toDouble(),
-                                (position.y - gesture.downPx.y).toDouble()
-                            ).toFloat()
-                            if (!gesture.isDragging && dist >= touchSlop) {
-                                gesture.isDragging = true
-                            }
-                            if (gesture.isDragging) {
-                                val pointerNorm = toNormalized(position, pressure = null)
-                                val clampedPos = NormalizedPoint.clamped(
-                                    x = pointerNorm.x - gesture.grabOffsetNormX,
-                                    y = pointerNorm.y - gesture.grabOffsetNormY,
-                                    pressure = null
-                                )
-                                gesture.currentPosition = clampedPos
-                                draggingTextDraft = DraggingTextNoteDraft(
-                                    annotationId = existing.id,
-                                    position = clampedPos
-                                )
-                            }
-                        }
-                    }
-                }
-
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val changes = event.changes
-                        val isStylusSideButtonPressed =
-                            event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed
-                        val pressedTouchChanges =
-                            changes.filter { it.type == PointerType.Touch && it.pressed }
-                        coordinatorState.updateActiveTouchCount(pressedTouchChanges.size)
-
-                        val stylusChange = changes.firstOrNull {
-                            it.type == PointerType.Stylus || it.type == PointerType.Eraser
-                        }
-
-                        if (stylusChange != null) {
-                            val inputType = toInputPointerType(stylusChange.type)
-                            val nowMs = latestClockMs()
-                            val decision = StylusInputPolicy.decide(
-                                StylusInputSnapshot(
-                                    pointerType = inputType,
-                                    isPrimaryPressed = stylusChange.pressed,
-                                    isStylusSideButtonPressed = isStylusSideButtonPressed,
-                                    activeTouchPointerCount = pressedTouchChanges.size,
-                                    isFingerDrawingEnabled = latestFingerEnabled,
-                                    isStylusStrokeActive = coordinatorState.isStylusStrokeActive,
-                                    millisSinceLastStylusUp = coordinatorState.millisSinceLastStylusUp(nowMs),
-                                    selectedTool = latestSelectedTool
-                                )
-                            )
-
-                            when (decision) {
-                                is PointerRoutingDecision.Hover -> {
-                                    // If a stylus gesture was active and just lifted (Release / Exit), finalize it.
-                                    val current = activeGesture
-                                    if (current != null && !current.isFinger) {
-                                        commitActiveGesture()
-                                    }
-                                    hoverIndicator = if (event.type == PointerEventType.Exit) {
-                                        null
-                                    } else {
-                                        HoverIndicatorState(
-                                            positionPx = stylusChange.position,
-                                            isEraserPreview = decision.isEraserPreview
-                                        )
-                                    }
-                                }
-
-                                is PointerRoutingDecision.Annotate -> {
-                                    hoverIndicator = null
-
-                                    // Reject concurrent palm / finger touches while stylus is down (RN-03).
-                                    changes.forEach { change ->
-                                        if (change.type == PointerType.Touch) {
-                                            change.consume()
-                                        }
-                                    }
-
-                                    val current = activeGesture
-                                    if (current != null && current.isFinger &&
-                                        StylusInputPolicy.shouldCancelActiveFingerStroke(
-                                            isFingerDrawingEnabled = latestFingerEnabled,
-                                            activeTouchPointerCount = pressedTouchChanges.size,
-                                            isStylusPresent = true
-                                        )
-                                    ) {
-                                        cancelActiveGesture()
-                                    }
-
-                                    val stylusPressure = extractStylusPressure(stylusChange.pressure)
-                                    val postCancel = activeGesture
-                                    if (postCancel == null) {
-                                        startGesture(
-                                            pointerId = stylusChange.id,
-                                            isFinger = false,
-                                            effectiveTool = decision.effectiveTool,
-                                            isTemporaryEraser = decision.isTemporaryEraser,
-                                            position = stylusChange.position,
-                                            pressure = stylusPressure
-                                        )
-                                    } else if (postCancel.pointerId == stylusChange.id) {
-                                        // Handle mid-gesture side-button switch to temporary eraser (RN-08).
-                                        if (decision.effectiveTool == AnnotationTool.ERASER &&
-                                            postCancel !is ActivePageGesture.Erasing
-                                        ) {
-                                            commitActiveGesture()
-                                            startGesture(
-                                                pointerId = stylusChange.id,
-                                                isFinger = false,
-                                                effectiveTool = AnnotationTool.ERASER,
-                                                isTemporaryEraser = decision.isTemporaryEraser,
-                                                position = stylusChange.position,
-                                                pressure = null
-                                            )
-                                        } else {
-                                            updateActiveGesture(stylusChange.position, stylusPressure)
-                                        }
-                                    }
-                                    stylusChange.consume()
-                                }
-
-                                PointerRoutingDecision.RejectPalm,
-                                PointerRoutingDecision.PassToViewportNavigation -> Unit
-                            }
-                            continue
-                        }
-
-                        // Clear hover on exit when no stylus pointer is in the event
-                        if (event.type == PointerEventType.Exit) {
-                            hoverIndicator = null
-                        }
-
-                        // Touch-only handling
-                        val touchChanges = changes.filter { it.type == PointerType.Touch }
-                        if (touchChanges.isEmpty()) continue
-
-                        val current = activeGesture
-                        if (current != null && !current.isFinger) {
-                            // Stylus is active; consume any lingering touch/palm changes without touching stylus gesture.
-                            touchChanges.forEach { it.consume() }
-                            continue
-                        }
-
-                        if (current != null && current.isFinger) {
-                            if (StylusInputPolicy.shouldCancelActiveFingerStroke(
-                                    isFingerDrawingEnabled = latestFingerEnabled,
-                                    activeTouchPointerCount = pressedTouchChanges.size,
-                                    isStylusPresent = false
-                                )
-                            ) {
-                                // Transition from 1 finger to 2+ fingers (or disabled finger mode):
-                                // discard draft and let viewport handle pinch/scroll (RN-04).
-                                cancelActiveGesture()
-                                continue
-                            }
-
-                            val tracked = touchChanges.firstOrNull { it.id == current.pointerId }
-                            if (tracked != null) {
-                                if (tracked.pressed) {
-                                    updateActiveGesture(tracked.position, pressure = null)
-                                } else {
-                                    commitActiveGesture()
-                                }
-                                tracked.consume()
-                            } else if (pressedTouchChanges.isEmpty()) {
-                                commitActiveGesture()
-                            }
-                            continue
-                        }
-
-                        // No active gesture yet — route touch via StylusInputPolicy.
-                        val nowMs = latestClockMs()
-                        val decision = StylusInputPolicy.decide(
-                            StylusInputSnapshot(
-                                pointerType = InputPointerType.TOUCH,
-                                isPrimaryPressed = pressedTouchChanges.isNotEmpty(),
-                                isStylusSideButtonPressed = false,
-                                activeTouchPointerCount = pressedTouchChanges.size,
-                                isFingerDrawingEnabled = latestFingerEnabled,
-                                isStylusStrokeActive = coordinatorState.isStylusStrokeActive,
-                                millisSinceLastStylusUp = coordinatorState.millisSinceLastStylusUp(nowMs),
-                                selectedTool = latestSelectedTool
-                            )
-                        )
-
-                        when (decision) {
-                            PointerRoutingDecision.RejectPalm -> {
-                                touchChanges.forEach { it.consume() }
-                            }
-
-                            PointerRoutingDecision.PassToViewportNavigation -> {
-                                // Leave unconsumed so LazyColumn scroll, pinch-to-zoom, and tap toggle work natively.
-                            }
-
-                            is PointerRoutingDecision.Annotate -> {
-                                val primaryTouch = pressedTouchChanges.firstOrNull()
-                                if (primaryTouch != null &&
-                                    (primaryTouch.changedToDownIgnoreConsumed() || event.type == PointerEventType.Press)
-                                ) {
-                                    startGesture(
-                                        pointerId = primaryTouch.id,
-                                        isFinger = true,
-                                        effectiveTool = decision.effectiveTool,
-                                        isTemporaryEraser = false,
-                                        position = primaryTouch.position,
-                                        pressure = null
-                                    )
-                                    primaryTouch.consume()
-                                }
-                            }
-
-                            is PointerRoutingDecision.Hover -> Unit
-                        }
-                    }
+                } finally {
+                    gestureSession.dispose()
                 }
             }
     ) {
@@ -1110,23 +1376,35 @@ private fun DrawScope.drawHoverCursor(
     }
 }
 
-private fun findTopmostTextNoteAt(
-    annotations: List<PdfAnnotation>,
-    point: NormalizedPoint,
-    pageAspectRatio: Float
-): PdfAnnotation.TextNote? {
-    val orderedDescending = annotations
-        .filterIsInstance<PdfAnnotation.TextNote>()
-        .sortedWith(ANNOTATION_RENDER_ORDER.reversed())
-    return orderedDescending.firstOrNull { note ->
-        val bounds = AnnotationGeometry.estimateTextNoteBounds(note, pageAspectRatio)
-        bounds.contains(
-            x = point.x,
-            y = point.y,
-            paddingX = TEXT_NOTE_HIT_PADDING,
-            paddingY = TEXT_NOTE_HIT_PADDING
-        )
+/**
+ * Detects whether a stylus side button (including Samsung S Pen [android.view.MotionEvent.BUTTON_STYLUS_PRIMARY]
+ * mapped to [PointerButtons.isPrimaryPressed], [android.view.MotionEvent.BUTTON_STYLUS_SECONDARY] mapped to
+ * [PointerButtons.isSecondaryPressed], or tertiary button) is pressed for a [PointerType.Stylus] pointer.
+ * Normal tip contact without a side button reports `buttonState == 0`, returning `false`.
+ */
+internal fun isStylusSideButtonPressed(
+    pointerType: PointerType,
+    buttons: PointerButtons
+): Boolean {
+    if (pointerType != PointerType.Stylus) return false
+    return buttons.isPrimaryPressed ||
+        buttons.isSecondaryPressed ||
+        buttons.isTertiaryPressed
+}
+
+internal fun consumeRejectedPalmTouches(
+    changes: List<PointerInputChange>,
+    isPalmRejectionActive: Boolean
+): Int {
+    if (!isPalmRejectionActive) return 0
+    var consumedCount = 0
+    for (change in changes) {
+        if (change.type == PointerType.Touch) {
+            change.consume()
+            consumedCount++
+        }
     }
+    return consumedCount
 }
 
 internal fun toInputPointerType(pointerType: PointerType): InputPointerType = when (pointerType) {
@@ -1148,5 +1426,4 @@ private val ANNOTATION_RENDER_ORDER: Comparator<PdfAnnotation> =
 
 private const val MIN_NORM_POINT_DELTA: Float = 0.0005f
 private const val MIN_SHAPE_DRAG_PX: Float = 2.0f
-private const val TEXT_NOTE_HIT_PADDING: Float = 0.015f
 private const val TEXT_LINE_SPACING_MULTIPLIER: Float = 1.15f

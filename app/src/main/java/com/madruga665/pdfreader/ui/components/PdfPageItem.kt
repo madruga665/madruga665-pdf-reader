@@ -46,6 +46,7 @@ fun PdfPageItem(
     onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit = { _, _, _, _ -> },
     onEraseAt: (pageIndex: Int, previousPoint: NormalizedPoint?, currentPoint: NormalizedPoint, pageAspectRatio: Float) -> Unit = { _, _, _, _ -> },
     onFinishEraseGesture: () -> Unit = {},
+    onCancelEraseGesture: () -> Unit = {},
     onCreateTextNote: (pageIndex: Int, position: NormalizedPoint) -> Unit = { _, _ -> },
     onEditTextNote: (annotationId: String) -> Unit = {},
     onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit = { _, _ -> }
@@ -106,6 +107,7 @@ fun PdfPageItem(
                 onCommitShape = onCommitShape,
                 onEraseAt = onEraseAt,
                 onFinishEraseGesture = onFinishEraseGesture,
+                onCancelEraseGesture = onCancelEraseGesture,
                 onCreateTextNote = onCreateTextNote,
                 onEditTextNote = onEditTextNote,
                 onMoveTextNote = onMoveTextNote,
