@@ -333,6 +333,9 @@ fun AdaptiveReaderScaffold(
                                     onFinishEraseGesture = {
                                         onIntent(ReaderIntent.FinishEraseGesture)
                                     },
+                                    onCancelEraseGesture = {
+                                        onIntent(ReaderIntent.CancelEraseGesture)
+                                    },
                                     onCreateTextNote = { pageIdx, pos ->
                                         onIntent(ReaderIntent.OpenNewTextNoteEditor(pageIdx, pos))
                                     },
@@ -389,6 +392,9 @@ fun AdaptiveReaderScaffold(
                                 },
                                 onFinishEraseGesture = {
                                     onIntent(ReaderIntent.FinishEraseGesture)
+                                },
+                                onCancelEraseGesture = {
+                                    onIntent(ReaderIntent.CancelEraseGesture)
                                 },
                                 onCreateTextNote = { pageIdx, pos ->
                                     onIntent(ReaderIntent.OpenNewTextNoteEditor(pageIdx, pos))
