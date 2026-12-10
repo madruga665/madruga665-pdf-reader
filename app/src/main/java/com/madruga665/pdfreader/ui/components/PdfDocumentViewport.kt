@@ -22,6 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -141,9 +143,31 @@ fun PdfDocumentViewport(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(docKey, gestureCoordinator) {
+                // Track all pressed Touch pointers across the entire viewport (including margins at
+                // zoom < 1.0x and 8.dp page spacers) at Initial pass before child pages consume input
+                // so 1->2 finger transitions cancel active single-finger drawing immediately (RN-04).
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            syncViewportTouchPointers(
+                                coordinator = gestureCoordinator,
+                                changes = event.changes
+                            )
+                        }
+                    }
+                } finally {
+                    gestureCoordinator.clearViewportTouchPointers()
+                }
+            }
+            .pointerInput(docKey, gestureCoordinator) {
                 detectTapGestures(
                     onTap = {
-                        if (!gestureCoordinator.isAnnotationGestureActive && !latestFingerDrawingEnabled) {
+                        if (shouldToggleViewportOverlayOnTap(
+                                gestureCoordinator = gestureCoordinator,
+                                isFingerDrawingEnabled = latestFingerDrawingEnabled
+                            )
+                        ) {
                             latestOnTap()
                         }
                     }
@@ -217,6 +241,7 @@ fun PdfDocumentViewport(
                     toolPreferences = annotationState.toolPreferences,
                     isFingerDrawingEnabled = annotationState.isFingerDrawingEnabled,
                     gestureCoordinator = gestureCoordinator,
+                    zoomScale = zoomScale,
                     onAnnotationInteractionStart = {
                         onUserTouchPause()
                         onAnnotationInteractionStart()
@@ -235,3 +260,29 @@ fun PdfDocumentViewport(
         }
     }
 }
+
+internal fun syncViewportTouchPointers(
+    coordinator: AnnotationGestureCoordinatorState,
+    changes: List<PointerInputChange>
+): Int {
+    val pressedTouchIds = changes
+        .asSequence()
+        .filter { it.type == PointerType.Touch && it.pressed }
+        .mapTo(HashSet()) { it.id }
+    val hasStylus = changes.any {
+        it.type == PointerType.Stylus || it.type == PointerType.Eraser
+    }
+    return if (hasStylus && pressedTouchIds.isEmpty()) {
+        coordinator.clearAllTouchPointers()
+    } else {
+        coordinator.updateViewportActiveTouchPointers(pressedTouchIds)
+    }
+}
+
+internal fun shouldToggleViewportOverlayOnTap(
+    gestureCoordinator: AnnotationGestureCoordinatorState,
+    isFingerDrawingEnabled: Boolean
+): Boolean = !gestureCoordinator.isAnnotationGestureActive &&
+    !gestureCoordinator.isStylusStrokeActive &&
+    !gestureCoordinator.isInPalmCooldown &&
+    !isFingerDrawingEnabled

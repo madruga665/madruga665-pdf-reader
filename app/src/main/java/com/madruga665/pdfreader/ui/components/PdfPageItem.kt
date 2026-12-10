@@ -41,6 +41,7 @@ fun PdfPageItem(
     toolPreferences: AnnotationToolPreferences = AnnotationToolPreferences.default(),
     isFingerDrawingEnabled: Boolean = false,
     gestureCoordinator: AnnotationGestureCoordinatorState? = null,
+    zoomScale: Float = 1.0f,
     onAnnotationInteractionStart: () -> Unit = {},
     onCommitStroke: (pageIndex: Int, kind: StrokeKind, points: List<NormalizedPoint>) -> Unit = { _, _, _ -> },
     onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit = { _, _, _, _ -> },
@@ -112,6 +113,7 @@ fun PdfPageItem(
                 onEditTextNote = onEditTextNote,
                 onMoveTextNote = onMoveTextNote,
                 coordinatorState = gestureCoordinator,
+                zoomScale = zoomScale,
                 modifier = Modifier.fillMaxSize()
             )
         }
