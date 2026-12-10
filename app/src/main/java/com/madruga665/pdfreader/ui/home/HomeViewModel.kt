@@ -406,7 +406,7 @@ class HomeViewModel(
                     _sideEffects.send(
                         HomeSideEffect.ShowToast(
                             message = "Backup SQLite exportado: ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${s.annotationsCount} anotações",
+                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${formatAnnotationsCount(s.annotationsCount)}",
                             isLong = true
                         )
                     )
@@ -493,7 +493,7 @@ class HomeViewModel(
                     _sideEffects.send(
                         HomeSideEffect.ShowToast(
                             message = "Backup SQLite restaurado ($modeLabel): ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${s.annotationsCount} anotações",
+                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${formatAnnotationsCount(s.annotationsCount)}",
                             isLong = true
                         )
                     )
@@ -509,4 +509,7 @@ class HomeViewModel(
             )
         }
     }
+
+    private fun formatAnnotationsCount(count: Int): String =
+        if (count == 1) "1 anotação" else "$count anotações"
 }
