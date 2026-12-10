@@ -29,9 +29,13 @@ import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import com.madruga665.pdfreader.core.storage.ReadingSessionStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +53,8 @@ class ReaderViewModel(
     private val annotationRepository: AnnotationRepository? = null,
     private val annotatedPdfExporter: AnnotatedPdfExporter? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val idGenerator: () -> String = { UUID.randomUUID().toString() }
+    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val annotationPersistenceDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     private val _viewState = MutableStateFlow(ReaderViewState())
@@ -60,12 +65,24 @@ class ReaderViewModel(
 
     private val annotationHistory = AnnotationHistoryManager()
     private val pendingErasedAnnotations = mutableListOf<PdfAnnotation>()
+    private val annotationPersistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     private var autoHideOverlayJob: Job? = null
     private var exportAnnotatedPdfJob: Job? = null
+    private var exportGeneration: Long = 0L
     private var lastLoadedUri: Uri? = null
 
     init {
+        if (annotationRepository != null) {
+            viewModelScope.launch(annotationPersistenceDispatcher) {
+                for (operation in annotationPersistenceQueue) {
+                    runCatchingNonCancellable {
+                        operation()
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             autoScrollEngine.scrollConfig.collect { config ->
                 _viewState.update { current ->
@@ -134,6 +151,7 @@ class ReaderViewModel(
                 pageAspectRatio = intent.pageAspectRatio
             )
             is ReaderIntent.FinishEraseGesture -> finishEraseGesture()
+            is ReaderIntent.CancelEraseGesture -> cancelEraseGesture()
             is ReaderIntent.OpenNewTextNoteEditor -> openNewTextNoteEditor(intent.pageIndex, intent.position)
             is ReaderIntent.OpenEditTextNoteEditor -> openEditTextNoteEditor(intent.annotationId)
             is ReaderIntent.DismissTextNoteEditor -> dismissTextNoteEditor()
@@ -156,8 +174,20 @@ class ReaderViewModel(
 
     private fun openDocument(uri: Uri) {
         lastLoadedUri = uri
-        exportAnnotatedPdfJob?.cancel()
+        exportGeneration++
+        val activeExport = exportAnnotatedPdfJob
         exportAnnotatedPdfJob = null
+        activeExport?.cancel()
+        if (activeExport != null || _viewState.value.annotations.isExportingAnnotatedPdf) {
+            _viewState.update { current ->
+                current.copy(
+                    annotations = current.annotations.copy(
+                        isExportingAnnotatedPdf = false,
+                        exportProgressFraction = 0.0f
+                    )
+                )
+            }
+        }
         pendingErasedAnnotations.clear()
         annotationHistory.clear()
 
@@ -384,9 +414,8 @@ class ReaderViewModel(
                 annotations = current.annotations.copy(toolPreferences = updatedPrefs)
             )
         }
-        val repo = annotationRepository ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.saveToolPreferences(updatedPrefs) }
+        enqueueAnnotationPersistence { repo ->
+            repo.saveToolPreferences(updatedPrefs)
         }
     }
 
@@ -494,9 +523,8 @@ class ReaderViewModel(
                 )
             )
         }
-        val repo = annotationRepository ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.upsertAnnotation(annotation) }
+        enqueueAnnotationPersistence { repo ->
+            repo.upsertAnnotation(annotation)
         }
     }
 
@@ -554,10 +582,29 @@ class ReaderViewModel(
                 )
             )
         }
-        val repo = annotationRepository ?: return
         val idsToDelete = batch.map { it.id }
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.deleteAnnotations(idsToDelete) }
+        enqueueAnnotationPersistence { repo ->
+            repo.deleteAnnotations(idsToDelete)
+        }
+    }
+
+    private fun cancelEraseGesture() {
+        if (pendingErasedAnnotations.isEmpty()) return
+        val restored = pendingErasedAnnotations.toList()
+        pendingErasedAnnotations.clear()
+
+        _viewState.update { current ->
+            var restoredMap = current.annotations.annotationsByPage
+            for (annotation in restored) {
+                restoredMap = upsertInMap(restoredMap, annotation)
+            }
+            current.copy(
+                annotations = current.annotations.copy(
+                    annotationsByPage = restoredMap,
+                    canUndo = annotationHistory.canUndo,
+                    canRedo = annotationHistory.canRedo
+                )
+            )
         }
     }
 
@@ -668,12 +715,9 @@ class ReaderViewModel(
                     )
                 )
             }
-            val repo = annotationRepository ?: return
-            viewModelScope.launch {
-                runCatchingNonCancellable {
-                    repo.upsertAnnotation(note)
-                    repo.saveToolPreferences(updatedPrefs)
-                }
+            enqueueAnnotationPersistence { repo ->
+                repo.upsertAnnotation(note)
+                repo.saveToolPreferences(updatedPrefs)
             }
         } else {
             val existing = findTextNoteById(existingId)
@@ -710,12 +754,9 @@ class ReaderViewModel(
                     )
                 )
             }
-            val repo = annotationRepository ?: return
-            viewModelScope.launch {
-                runCatchingNonCancellable {
-                    repo.upsertAnnotation(updated)
-                    repo.saveToolPreferences(updatedPrefs)
-                }
+            enqueueAnnotationPersistence { repo ->
+                repo.upsertAnnotation(updated)
+                repo.saveToolPreferences(updatedPrefs)
             }
         }
     }
@@ -742,9 +783,8 @@ class ReaderViewModel(
                 )
             )
         }
-        val repo = annotationRepository ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.deleteAnnotations(listOf(existing.id)) }
+        enqueueAnnotationPersistence { repo ->
+            repo.deleteAnnotations(listOf(existing.id))
         }
     }
 
@@ -776,9 +816,8 @@ class ReaderViewModel(
                 )
             )
         }
-        val repo = annotationRepository ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.upsertAnnotation(updated) }
+        enqueueAnnotationPersistence { repo ->
+            repo.upsertAnnotation(updated)
         }
     }
 
@@ -807,15 +846,12 @@ class ReaderViewModel(
                 )
             )
         }
-        val repo = annotationRepository ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable {
-                if (effect.annotationsToUpsert.isNotEmpty()) {
-                    repo.upsertAnnotations(effect.annotationsToUpsert)
-                }
-                if (effect.annotationIdsToDelete.isNotEmpty()) {
-                    repo.deleteAnnotations(effect.annotationIdsToDelete)
-                }
+        enqueueAnnotationPersistence { repo ->
+            if (effect.annotationsToUpsert.isNotEmpty()) {
+                repo.upsertAnnotations(effect.annotationsToUpsert)
+            }
+            if (effect.annotationIdsToDelete.isNotEmpty()) {
+                repo.deleteAnnotations(effect.annotationIdsToDelete)
             }
         }
     }
@@ -870,10 +906,9 @@ class ReaderViewModel(
             )
         }
 
-        val repo = annotationRepository ?: return
         val docId = resolveActiveAnnotationDocumentId() ?: return
-        viewModelScope.launch {
-            runCatchingNonCancellable { repo.deletePageAnnotations(docId, pageIndex) }
+        enqueueAnnotationPersistence { repo ->
+            repo.deletePageAnnotations(docId, pageIndex)
         }
     }
 
@@ -933,7 +968,8 @@ class ReaderViewModel(
             annotationsByPage = state.annotations.annotationsByPage
         )
 
-        exportAnnotatedPdfJob = viewModelScope.launch {
+        val generation = ++exportGeneration
+        val job = viewModelScope.launch {
             _viewState.update { current ->
                 current.copy(
                     annotations = current.annotations.copy(
@@ -946,11 +982,13 @@ class ReaderViewModel(
             try {
                 val result = try {
                     exporter.exportAnnotatedPdf(request) { fraction ->
-                        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0.0f, 1.0f) else 0.0f
-                        _viewState.update { current ->
-                            current.copy(
-                                annotations = current.annotations.copy(exportProgressFraction = safeFraction)
-                            )
+                        if (exportGeneration == generation) {
+                            val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0.0f, 1.0f) else 0.0f
+                            _viewState.update { current ->
+                                current.copy(
+                                    annotations = current.annotations.copy(exportProgressFraction = safeFraction)
+                                )
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -958,6 +996,8 @@ class ReaderViewModel(
                 } catch (e: Throwable) {
                     Result.failure(e)
                 }
+
+                currentCoroutineContext().ensureActive()
 
                 result.fold(
                     onSuccess = { exportResult ->
@@ -968,6 +1008,7 @@ class ReaderViewModel(
                         )
                     },
                     onFailure = { error ->
+                        if (error is CancellationException) throw error
                         val reason = error.message?.takeIf { it.isNotBlank() }
                         val message = if (reason != null) {
                             "Não foi possível exportar o PDF anotado: $reason"
@@ -978,15 +1019,28 @@ class ReaderViewModel(
                     }
                 )
             } finally {
-                _viewState.update { current ->
-                    current.copy(
-                        annotations = current.annotations.copy(
-                            isExportingAnnotatedPdf = false,
-                            exportProgressFraction = 0.0f
+                if (exportGeneration == generation) {
+                    exportAnnotatedPdfJob = null
+                    _viewState.update { current ->
+                        current.copy(
+                            annotations = current.annotations.copy(
+                                isExportingAnnotatedPdf = false,
+                                exportProgressFraction = 0.0f
+                            )
                         )
-                    )
+                    }
                 }
             }
+        }
+        if (exportGeneration == generation && job.isActive) {
+            exportAnnotatedPdfJob = job
+        }
+    }
+
+    private fun enqueueAnnotationPersistence(operation: suspend (AnnotationRepository) -> Unit) {
+        val repo = annotationRepository ?: return
+        annotationPersistenceQueue.trySend {
+            operation(repo)
         }
     }
 
@@ -1249,7 +1303,10 @@ class ReaderViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        exportGeneration++
         exportAnnotatedPdfJob?.cancel()
+        exportAnnotatedPdfJob = null
+        annotationPersistenceQueue.close()
         autoScrollEngine.pause()
         repository.closeCurrentDocument()
     }

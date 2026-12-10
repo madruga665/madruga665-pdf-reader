@@ -122,7 +122,8 @@ class HomeViewModelTest {
             sessionsCount = 4,
             customSpeedsCount = 2,
             recentsCount = 3,
-            favoriteFoldersCount = 1
+            favoriteFoldersCount = 1,
+            annotationsCount = 7
         )
         val uri = mockk<Uri>(relaxed = true)
         every { uri.toString() } returns "content://backup/export.json"
@@ -147,6 +148,7 @@ class HomeViewModelTest {
             assertTrue(msg.contains("4"))
             assertTrue(msg.contains("3"))
             assertTrue(msg.contains("1"))
+            assertTrue(msg.contains("7 anotações"))
             assertEquals(false, vm.viewState.value.isBackupInProgress)
         }
     }
@@ -203,6 +205,8 @@ class HomeViewModelTest {
             assertNull(vm.viewState.value.pendingRestorePreview)
             val effect = awaitItem()
             assertTrue(effect is HomeSideEffect.ShowToast)
+            val toast = effect as HomeSideEffect.ShowToast
+            assertTrue(toast.message.contains("0 anotações"))
         }
     }
 
@@ -311,7 +315,7 @@ class HomeViewModelTest {
             appVersion = "1.0.0",
             globalDefaultSpeedPxPerSec = 110f
         )
-        val summary = payload.toSummary()
+        val summary = payload.toSummary().copy(annotationsCount = 5)
         val uri = mockk<Uri>(relaxed = true)
         every { uri.toString() } returns "content://backup/merge.json"
 
@@ -347,6 +351,7 @@ class HomeViewModelTest {
             val toast = effect as HomeSideEffect.ShowToast
             assertTrue(toast.isLong)
             assertTrue(toast.message.contains("Mesclar"))
+            assertTrue(toast.message.contains("5 anotações"))
         }
     }
 

@@ -12,6 +12,7 @@ import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -289,6 +290,55 @@ class SqliteAnnotationRepositoryTest {
         val snapshot = documentStore.getAllAnnotationsSnapshot()
         assertEquals(listOf(validAnn), snapshot)
         assertEquals(listOf(validAnn), repository.getAllAnnotationsSnapshot())
+    }
+
+    @Test
+    fun `observeAnnotationsForDocument reacts to replaceDatabaseSnapshot when sharing change signal`() = runTest {
+        val sharedSignal = MutableStateFlow(0L)
+        val wiredStore = SqlitePdfDocumentStore(database, annotationChangeSignal = sharedSignal)
+        val wiredRepository = SqliteAnnotationRepository(database, changeSignal = sharedSignal)
+
+        val doc = wiredStore.registerOrOpenDocument("content://pdf/sync.pdf", "sync.pdf", 5, 1000L)
+        val initialAnn = sampleLine("old-ann", doc.id, pageIndex = 0, zOrder = 0, createdAt = 1000L)
+        wiredRepository.upsertAnnotation(initialAnn)
+
+        val restoredAnn = sampleLine("restored-ann", doc.id, pageIndex = 2, zOrder = 0, createdAt = 5000L)
+
+        wiredRepository.observeAnnotationsForDocument(doc.id).test {
+            assertEquals(mapOf(0 to listOf(initialAnn)), awaitItem())
+
+            wiredStore.replaceDatabaseSnapshot(
+                globalDefaultSpeedPxPerSec = 120f,
+                documents = listOf(doc),
+                favoriteFolders = emptyList(),
+                nowMillis = 6000L,
+                annotations = listOf(restoredAnn)
+            )
+
+            assertEquals(mapOf(2 to listOf(restoredAnn)), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `observeAnnotationsForDocument reacts to permanent document deletion cascade when sharing change signal`() = runTest {
+        val sharedSignal = MutableStateFlow(0L)
+        val wiredStore = SqlitePdfDocumentStore(database, annotationChangeSignal = sharedSignal)
+        val wiredRepository = SqliteAnnotationRepository(database, changeSignal = sharedSignal)
+
+        val doc = wiredStore.registerOrOpenDocument("content://pdf/cascade.pdf", "cascade.pdf", 4, 1000L)
+        val doomedAnn = sampleLine("doomed-ann", doc.id, pageIndex = 0, zOrder = 0, createdAt = 1000L)
+        wiredRepository.upsertAnnotation(doomedAnn)
+
+        wiredRepository.observeAnnotationsForDocument(doc.id).test {
+            assertEquals(mapOf(0 to listOf(doomedAnn)), awaitItem())
+
+            wiredStore.setDocumentAvailability(doc.documentUri, isAvailable = false)
+            wiredStore.removeFromRecents(doc.id, deleteIfUnavailable = true)
+
+            assertEquals(emptyMap<Int, List<PdfAnnotation>>(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     private fun sampleLine(

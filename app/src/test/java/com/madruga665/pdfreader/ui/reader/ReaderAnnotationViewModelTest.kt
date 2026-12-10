@@ -23,9 +23,11 @@ import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -75,7 +77,8 @@ class ReaderAnnotationViewModelTest {
             annotationRepository = annotationRepository,
             annotatedPdfExporter = exporter,
             clock = { currentTimeMillis++ },
-            idGenerator = { "ann-${nextGeneratedId++}" }
+            idGenerator = { "ann-${nextGeneratedId++}" },
+            annotationPersistenceDispatcher = testDispatcher
         )
     }
 
@@ -479,6 +482,143 @@ class ReaderAnnotationViewModelTest {
     }
 
     @Test
+    fun cancelEraseGesture_restoresPendingErasedAnnotationsWithoutRecordingHistoryOrPersistingDelete() = runTest {
+        openStubDocument()
+
+        // Add 3 strokes, then undo the 3rd so both Undo and Redo stacks are non-empty
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(
+                pageIndex = 0,
+                kind = StrokeKind.PEN,
+                points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.8f, 0.2f))
+            )
+        )
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(
+                pageIndex = 0,
+                kind = StrokeKind.PEN,
+                points = listOf(NormalizedPoint(0.2f, 0.5f), NormalizedPoint(0.8f, 0.5f))
+            )
+        )
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(
+                pageIndex = 0,
+                kind = StrokeKind.PEN,
+                points = listOf(NormalizedPoint(0.2f, 0.8f), NormalizedPoint(0.8f, 0.8f))
+            )
+        )
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val originalIds = viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id }
+        assertEquals(listOf("ann-1", "ann-2"), originalIds)
+        assertTrue(viewModel.viewState.value.annotations.canUndo)
+        assertTrue(viewModel.viewState.value.annotations.canRedo)
+        val deleteCallsBeforeErase = annotationRepository.deleteCalls.size
+
+        // Start erase gesture hitting both strokes on page 0
+        viewModel.onIntent(
+            ReaderIntent.EraseAnnotationsAt(
+                pageIndex = 0,
+                previousPoint = null,
+                currentPoint = NormalizedPoint(0.5f, 0.2f),
+                pageAspectRatio = 0.75f
+            )
+        )
+        viewModel.onIntent(
+            ReaderIntent.EraseAnnotationsAt(
+                pageIndex = 0,
+                previousPoint = NormalizedPoint(0.5f, 0.2f),
+                currentPoint = NormalizedPoint(0.5f, 0.5f),
+                pageAspectRatio = 0.75f
+            )
+        )
+        assertTrue(viewModel.viewState.value.annotations.annotationsForPage(0).isEmpty())
+
+        // Cancel erase gesture -> restores strokes without touching history or SQLite
+        viewModel.onIntent(ReaderIntent.CancelEraseGesture)
+        viewModel.onIntent(ReaderIntent.FinishEraseGesture)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(originalIds, viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id })
+        assertEquals(deleteCallsBeforeErase, annotationRepository.deleteCalls.size)
+        assertEquals(setOf("ann-1", "ann-2"), annotationRepository.storedById.keys)
+        assertTrue(viewModel.viewState.value.annotations.canUndo)
+        assertTrue(viewModel.viewState.value.annotations.canRedo)
+
+        // Undo still reverts ann-2 (proving no erase command entered history)
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf("ann-1"), viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id })
+    }
+
+    @Test
+    fun annotationPersistenceQueue_executesConsecutiveWritesStrictlyFifoDespiteDifferentiatedDelays() = runTest {
+        openStubDocument()
+
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.1f, 0.1f)))
+        )
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.2f)))
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(setOf("ann-1", "ann-2"), annotationRepository.storedById.keys)
+
+        // Configure slower earlier writes and faster later writes to expose any out-of-order race
+        annotationRepository.executedOperations.clear()
+        annotationRepository.startedOperations.clear()
+        annotationRepository.deletePageDelayMs = 200L
+        annotationRepository.upsertBatchDelayMs = 10L
+        annotationRepository.upsertDelayMs = 120L
+        annotationRepository.deleteDelayMs = 5L
+        annotationRepository.savePreferencesDelayMs = 10L
+
+        // Rapid consecutive intents without awaiting persistence between them:
+        // 1) ClearPage (slow 200ms) -> 2) Undo (fast 10ms) -> 3) CommitStroke (120ms)
+        // -> 4) Undo (very fast 5ms) -> 5) Redo (10ms) -> 6) SelectColor (10ms)
+        viewModel.onIntent(ReaderIntent.RequestClearCurrentPage)
+        viewModel.onIntent(ReaderIntent.ConfirmClearCurrentPage)
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.3f, 0.3f)))
+        )
+        viewModel.onIntent(ReaderIntent.UndoAnnotation)
+        viewModel.onIntent(ReaderIntent.RedoAnnotation)
+        viewModel.onIntent(ReaderIntent.SelectAnnotationColor(AnnotationPalette.REVIEW_RED))
+
+        // Mid-flight check: while ClearPage (200ms) is in progress, Undo MUST wait in FIFO queue
+        testDispatcher.scheduler.advanceTimeBy(50L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(listOf("deletePage:0"), annotationRepository.startedOperations)
+        assertTrue(annotationRepository.executedOperations.isEmpty())
+
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "deletePage:0",
+                "upsertBatch:ann-1,ann-2",
+                "upsert:ann-3",
+                "delete:ann-3",
+                "upsertBatch:ann-3",
+                "savePrefs"
+            ),
+            annotationRepository.executedOperations
+        )
+        // Final persisted state matches UI state 100% (ClearPage did NOT clobber Undo!)
+        assertEquals(setOf("ann-1", "ann-2", "ann-3"), annotationRepository.storedById.keys)
+        assertEquals(
+            listOf("ann-1", "ann-2", "ann-3"),
+            viewModel.viewState.value.annotations.annotationsForPage(0).map { it.id }
+        )
+        assertEquals(
+            AnnotationPalette.REVIEW_RED,
+            annotationRepository.toolPreferences.forTool(AnnotationTool.PEN).colorArgb
+        )
+    }
+
+    @Test
     fun undoRedo_synchronizesSqliteAndClearsRedoOnNewMutation() = runTest {
         openStubDocument()
 
@@ -694,6 +834,68 @@ class ReaderAnnotationViewModelTest {
     }
 
     @Test
+    fun exportAnnotatedPdf_cancellation_emitsNoErrorToastAndKeepsStateConsistent() = runTest {
+        openStubDocument(docId = "doc-cancel", uriString = "content://docs/cancel.pdf", fileName = "cancel.pdf")
+        viewModel.onIntent(
+            ReaderIntent.CommitStrokeAnnotation(0, StrokeKind.PEN, listOf(NormalizedPoint(0.2f, 0.2f)))
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val targetUri = mockk<Uri>(relaxed = true)
+        every { targetUri.toString() } returns "content://exports/cancel-anotado.pdf"
+
+        // Case 1: Exporter throws CancellationException directly
+        exporter.beforeComplete = { onProgress ->
+            onProgress(0.3f)
+            throw CancellationException("Exportação cancelada")
+        }
+        viewModel.sideEffects.test {
+            viewModel.onIntent(ReaderIntent.ExportAnnotatedPdfToUri(targetUri))
+            testDispatcher.scheduler.advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(viewModel.viewState.value.annotations.isExportingAnnotatedPdf)
+        assertEquals(0.0f, viewModel.viewState.value.annotations.exportProgressFraction, 0.0001f)
+
+        // Case 2: Defensive guard when exporter returns Result.failure(CancellationException)
+        exporter.beforeComplete = null
+        exporter.nextResult = Result.failure(CancellationException("Wrapped cancel"))
+        viewModel.sideEffects.test {
+            viewModel.onIntent(ReaderIntent.ExportAnnotatedPdfToUri(targetUri))
+            testDispatcher.scheduler.advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(viewModel.viewState.value.annotations.isExportingAnnotatedPdf)
+        assertEquals(0.0f, viewModel.viewState.value.annotations.exportProgressFraction, 0.0001f)
+
+        // Case 3: Switching document while export is in-flight cancels export without emitting error toast
+        val gate = CompletableDeferred<Unit>()
+        exporter.beforeComplete = { onProgress ->
+            onProgress(0.5f)
+            gate.await()
+        }
+        exporter.nextResult = Result.success(
+            ExportAnnotatedPdfResult(exportedPageCount = 5, renderedAnnotationCount = 1, outputBytes = 2048L)
+        )
+        val secondUri = stubDocument(docId = "doc-next", uriString = "content://docs/next.pdf", fileName = "next.pdf")
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(ReaderIntent.ExportAnnotatedPdfToUri(targetUri))
+            testDispatcher.scheduler.runCurrent()
+            assertTrue(viewModel.viewState.value.annotations.isExportingAnnotatedPdf)
+
+            viewModel.onIntent(ReaderIntent.OpenDocument(secondUri))
+            testDispatcher.scheduler.advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        val stateAfterSwitch = viewModel.viewState.value
+        assertEquals("doc-next", stateAfterSwitch.activeDocumentId)
+        assertFalse(stateAfterSwitch.annotations.isExportingAnnotatedPdf)
+        assertEquals(0.0f, stateAfterSwitch.annotations.exportProgressFraction, 0.0001f)
+    }
+
+    @Test
     fun requestExportAnnotatedPdf_withOnlyOutOfRangePagesAfterRelink_emitsNoAnnotationsWarning() = runTest {
         val outOfRange = PdfAnnotation.Stroke(
             id = "old-page-9",
@@ -793,6 +995,13 @@ class ReaderAnnotationViewModelTest {
         val storedById = LinkedHashMap<String, PdfAnnotation>()
         val deleteCalls = mutableListOf<List<String>>()
         val deletedPages = mutableListOf<Pair<String, Int>>()
+        val startedOperations = mutableListOf<String>()
+        val executedOperations = mutableListOf<String>()
+        var upsertDelayMs: Long = 0L
+        var upsertBatchDelayMs: Long = 0L
+        var deleteDelayMs: Long = 0L
+        var deletePageDelayMs: Long = 0L
+        var savePreferencesDelayMs: Long = 0L
         var toolPreferences: AnnotationToolPreferences = AnnotationToolPreferences.default()
         var savePreferencesCallCount: Int = 0
         private val updates = MutableStateFlow(0L)
@@ -812,27 +1021,43 @@ class ReaderAnnotationViewModelTest {
             storedById.values.toList()
 
         override suspend fun upsertAnnotation(annotation: PdfAnnotation) {
+            val tag = "upsert:${annotation.id}"
+            startedOperations.add(tag)
+            if (upsertDelayMs > 0L) delay(upsertDelayMs)
             storedById[annotation.id] = annotation
+            executedOperations.add(tag)
             updates.value++
         }
 
         override suspend fun upsertAnnotations(annotations: List<PdfAnnotation>) {
+            val tag = "upsertBatch:${annotations.joinToString(",") { it.id }}"
+            startedOperations.add(tag)
+            if (upsertBatchDelayMs > 0L) delay(upsertBatchDelayMs)
             annotations.forEach { storedById[it.id] = it }
+            executedOperations.add(tag)
             updates.value++
         }
 
         override suspend fun deleteAnnotations(annotationIds: List<String>) {
+            val tag = "delete:${annotationIds.joinToString(",")}"
+            startedOperations.add(tag)
+            if (deleteDelayMs > 0L) delay(deleteDelayMs)
             deleteCalls.add(annotationIds)
             annotationIds.forEach { storedById.remove(it) }
+            executedOperations.add(tag)
             updates.value++
         }
 
         override suspend fun deletePageAnnotations(documentId: String, pageIndex: Int): List<PdfAnnotation> {
+            val tag = "deletePage:$pageIndex"
+            startedOperations.add(tag)
+            if (deletePageDelayMs > 0L) delay(deletePageDelayMs)
             deletedPages.add(documentId to pageIndex)
             val removed = storedById.values
                 .filter { it.documentId == documentId && it.pageIndex == pageIndex }
                 .sortedWith(compareBy<PdfAnnotation> { it.zOrder }.thenBy { it.createdAt }.thenBy { it.id })
             removed.forEach { storedById.remove(it.id) }
+            executedOperations.add(tag)
             updates.value++
             return removed
         }
@@ -840,8 +1065,11 @@ class ReaderAnnotationViewModelTest {
         override suspend fun getToolPreferences(): AnnotationToolPreferences = toolPreferences
 
         override suspend fun saveToolPreferences(preferences: AnnotationToolPreferences) {
+            startedOperations.add("savePrefs")
+            if (savePreferencesDelayMs > 0L) delay(savePreferencesDelayMs)
             toolPreferences = preferences
             savePreferencesCallCount++
+            executedOperations.add("savePrefs")
         }
 
         private fun groupedFor(documentId: String): Map<Int, List<PdfAnnotation>> =
