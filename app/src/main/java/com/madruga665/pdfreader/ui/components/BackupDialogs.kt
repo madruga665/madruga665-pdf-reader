@@ -84,7 +84,7 @@ fun BackupActionsDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Salve ou restaure localmente o banco de dados SQLite com suas velocidades por PDF, sessões de leitura, recentes e pastas favoritas.",
+                text = "Salve ou restaure localmente o banco de dados SQLite com suas velocidades por PDF, sessões de leitura, anotações, recentes e pastas favoritas.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.subtext
             )
@@ -197,6 +197,7 @@ fun RestorePreviewDialog(
                 SummaryRow("Velocidades personalizadas", "${preview.summary.customSpeedsCount}")
                 SummaryRow("Documentos recentes", "${preview.summary.recentsCount}")
                 SummaryRow("Pastas favoritas", "${preview.summary.favoriteFoldersCount}")
+                SummaryRow("Anotações salvas", "${preview.summary.annotationsCount}")
             }
 
             HorizontalDivider(
@@ -212,7 +213,7 @@ fun RestorePreviewDialog(
 
             RestoreModeOption(
                 title = "Mesclar (padrão)",
-                description = "Preserva dados locais e mescla conflitos pela leitura mais recente mantendo velocidades personalizadas.",
+                description = "Preserva dados locais e mescla conflitos pela leitura mais recente mantendo velocidades personalizadas e anotações.",
                 selected = preview.selectedMode == RestoreMode.MERGE,
                 selectedContainerColor = colors.accentYellow,
                 onClick = { onModeSelected(RestoreMode.MERGE) }
@@ -220,7 +221,7 @@ fun RestorePreviewDialog(
 
             RestoreModeOption(
                 title = "Substituir tudo",
-                description = "Substitui todas as configurações, documentos, recentes e pastas locais pelos dados do banco de backup (.db).",
+                description = "Substitui todas as configurações, documentos, anotações, recentes e pastas locais pelos dados do banco de backup (.db).",
                 selected = preview.selectedMode == RestoreMode.REPLACE,
                 selectedContainerColor = colors.accentRed,
                 onClick = { onModeSelected(RestoreMode.REPLACE) }
@@ -290,7 +291,7 @@ fun RelinkConflictDialog(
     ) {
         Text(
             text = "O arquivo selecionado (${conflict.newFileName}) já está cadastrado como \"${conflict.conflictingRecord.fileName}\". " +
-                "Você pode consolidar neste registro mantendo a identidade e as velocidades salvas de \"${conflict.targetRecord.fileName}\", " +
+                "Você pode consolidar neste registro mantendo a identidade, as velocidades e as anotações salvas de \"${conflict.targetRecord.fileName}\", " +
                 "ou abrir diretamente o registro existente.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurface,

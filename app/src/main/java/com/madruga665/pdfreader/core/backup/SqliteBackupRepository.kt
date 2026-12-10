@@ -83,7 +83,8 @@ class SqliteBackupRepository(
             globalDefaultSpeedPxPerSec = merged.globalDefaultSpeedPxPerSec,
             documents = merged.documents,
             favoriteFolders = merged.favoriteFolders,
-            nowMillis = now
+            nowMillis = now,
+            annotations = merged.annotations
         )
         BackupRestoreResult(
             mode = mode,
@@ -96,13 +97,15 @@ class SqliteBackupRepository(
             ?: SpeedPreset.MEDIUM.speedPxPerSec
         val documents = documentStore.getAllDocumentsSnapshot()
         val folders = documentStore.getFavoriteFoldersSnapshot()
+        val annotations = documentStore.getAllAnnotationsSnapshot()
         return BackupPayload(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
             exportedAt = exportedAt,
             appVersion = appVersion,
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
-            favoriteFolders = folders
+            favoriteFolders = folders,
+            annotations = annotations
         )
     }
 

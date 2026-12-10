@@ -1,5 +1,6 @@
 package com.madruga665.pdfreader.core.storage
 
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import kotlinx.coroutines.flow.Flow
@@ -8,6 +9,7 @@ interface PdfDocumentStore : ReadingSessionStore {
     fun observeRecents(limit: Int = DEFAULT_RECENTS_LIMIT): Flow<List<PdfDocumentRecord>>
     fun observeAllDocuments(): Flow<List<PdfDocumentRecord>>
     suspend fun getAllDocumentsSnapshot(): List<PdfDocumentRecord>
+    suspend fun getAllAnnotationsSnapshot(): List<PdfAnnotation> = emptyList()
     suspend fun getById(id: String): PdfDocumentRecord?
     suspend fun getByUri(documentUri: String): PdfDocumentRecord?
 
@@ -64,7 +66,8 @@ interface PdfDocumentStore : ReadingSessionStore {
         globalDefaultSpeedPxPerSec: Float,
         documents: List<PdfDocumentRecord>,
         favoriteFolders: List<FavoriteFolder>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        annotations: List<PdfAnnotation> = emptyList()
     )
 
     companion object {

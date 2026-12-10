@@ -1,5 +1,6 @@
 package com.madruga665.pdfreader.core.storage
 
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
@@ -58,6 +59,13 @@ class SqlitePdfDocumentStore(
                     ORDER BY last_accessed_at DESC
                 """.trimIndent()
             )
+        }
+    }
+
+    override suspend fun getAllAnnotationsSnapshot(): List<PdfAnnotation> {
+        awaitReady()
+        return database.withConnection(readOnly = true) { conn ->
+            SqliteAnnotationRepository.queryAllAnnotations(conn)
         }
     }
 
@@ -548,17 +556,21 @@ class SqlitePdfDocumentStore(
         globalDefaultSpeedPxPerSec: Float,
         documents: List<PdfDocumentRecord>,
         favoriteFolders: List<FavoriteFolder>,
-        nowMillis: Long
+        nowMillis: Long,
+        annotations: List<PdfAnnotation>
     ) {
         awaitReady()
         val safeGlobalSpeed = PdfDocumentRecord.sanitizeSpeed(globalDefaultSpeedPxPerSec)
         val deduplicatedDocs = deduplicateDocuments(documents)
+        val validDocumentIds = deduplicatedDocs.mapTo(HashSet()) { it.id }
         val deduplicatedFolders = favoriteFolders
             .distinctBy { it.treeUri }
             .sortedByDescending { it.pinnedTimestamp }
+        val deduplicatedAnnotations = deduplicateAnnotations(annotations, validDocumentIds)
 
         database.withConnection { conn ->
             conn.inTransaction { tx ->
+                tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS}")
 
@@ -568,6 +580,10 @@ class SqlitePdfDocumentStore(
 
                 for (folder in deduplicatedFolders) {
                     upsertFavoriteFolderRow(tx, folder)
+                }
+
+                for (annotation in deduplicatedAnnotations) {
+                    SqliteAnnotationRepository.upsertAnnotationRow(tx, annotation)
                 }
 
                 upsertAppSetting(
@@ -946,6 +962,30 @@ class SqlitePdfDocumentStore(
             byUri[raw.documentUri] = raw.copy(id = safeId)
         }
         return byUri.values.toList()
+    }
+
+    private fun deduplicateAnnotations(
+        annotations: List<PdfAnnotation>,
+        validDocumentIds: Set<String>
+    ): List<PdfAnnotation> {
+        if (annotations.isEmpty() || validDocumentIds.isEmpty()) return emptyList()
+        val byId = LinkedHashMap<String, PdfAnnotation>()
+        for (annotation in annotations) {
+            if (annotation.documentId !in validDocumentIds) continue
+            val existing = byId[annotation.id]
+            if (existing == null || annotation.updatedAt > existing.updatedAt) {
+                byId[annotation.id] = annotation
+            }
+        }
+        return byId.values.sortedWith(
+            compareBy<PdfAnnotation>(
+                { it.documentId },
+                { it.pageIndex },
+                { it.zOrder },
+                { it.createdAt },
+                { it.id }
+            )
+        )
     }
 
     companion object {
