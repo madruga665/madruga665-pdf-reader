@@ -50,7 +50,9 @@ class MainActivity : ComponentActivity() {
                 return ReaderViewModel(
                     repository = AndroidPdfDocumentRepository(applicationContext),
                     sessionStore = appStorage.documentStore,
-                    recentsRepository = appStorage.recentsRepository
+                    recentsRepository = appStorage.recentsRepository,
+                    annotationRepository = appStorage.annotationRepository,
+                    annotatedPdfExporter = appStorage.annotatedPdfExporter
                 ) as T
             }
         }
@@ -132,6 +134,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val exportAnnotatedPdfLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        uri?.let {
+            readerViewModel.onIntent(ReaderIntent.ExportAnnotatedPdfToUri(it))
+        }
+    }
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,7 +200,8 @@ class MainActivity : ComponentActivity() {
                 readerViewModel.sideEffects.collect { effect ->
                     when (effect) {
                         is ReaderSideEffect.ShowToast -> {
-                            Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
+                            val duration = if (effect.message.length > 60) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                            Toast.makeText(this@MainActivity, effect.message, duration).show()
                         }
 
                         is ReaderSideEffect.SpeedSavedForDocument -> {
@@ -212,6 +223,10 @@ class MainActivity : ComponentActivity() {
                         is ReaderSideEffect.LaunchRelinkPdfPicker -> {
                             pendingRelinkDocumentId = effect.documentId
                             relinkPdfLauncher.launch(arrayOf("application/pdf"))
+                        }
+
+                        is ReaderSideEffect.LaunchAnnotatedPdfExportPicker -> {
+                            exportAnnotatedPdfLauncher.launch(effect.suggestedFileName)
                         }
 
                         else -> {}

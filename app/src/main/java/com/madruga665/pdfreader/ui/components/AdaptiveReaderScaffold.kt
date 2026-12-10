@@ -1,5 +1,8 @@
 package com.madruga665.pdfreader.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,9 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +67,7 @@ fun AdaptiveReaderScaffold(
 ) {
     val colors = NeobrutalismTheme.colors
     val isExpanded = windowWidthSizeClass == WindowWidthSizeClass.Expanded
+    val annotations = viewState.annotations
 
     Scaffold(
         containerColor = colors.readerViewportBackground,
@@ -99,12 +105,47 @@ fun AdaptiveReaderScaffold(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
+                            if (viewState.document != null && annotations.isFingerDrawingEnabled) {
+                                NeobrutalistBadge(
+                                    text = "Modo dedo",
+                                    containerColor = colors.accentOrange,
+                                    contentColor = colors.onAccent,
+                                    leadingIcon = Icons.Default.TouchApp,
+                                    modifier = Modifier.testTag("reader_finger_mode_badge")
+                                )
+                            }
                             if (viewState.totalPages > 0) {
                                 NeobrutalistBadge(
                                     text = "Page ${viewState.currentPageIndex + 1} of ${viewState.totalPages}",
                                     containerColor = colors.accentBlue,
                                     contentColor = colors.onAccent
                                 )
+                            }
+                            if (viewState.document != null) {
+                                NeobrutalistIconButton(
+                                    onClick = { onIntent(ReaderIntent.ToggleAnnotationToolbar) },
+                                    containerColor = if (annotations.isToolbarVisible) {
+                                        colors.accentPurple
+                                    } else {
+                                        colors.surface
+                                    },
+                                    contentColor = if (annotations.isToolbarVisible) {
+                                        colors.onAccent
+                                    } else {
+                                        colors.onSurface
+                                    },
+                                    modifier = Modifier.testTag("reader_annotation_toolbar_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = if (annotations.isToolbarVisible) {
+                                            "Ocultar barra de desenho"
+                                        } else {
+                                            "Abrir barra de desenho"
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             NeobrutalistIconButton(
                                 onClick = onOpenFilePicker,
@@ -165,6 +206,42 @@ fun AdaptiveReaderScaffold(
                     }
                 }
             } else if (viewState.document != null) {
+                val toolbarContent: @Composable (Boolean) -> Unit = { expandedLayout ->
+                    AnimatedVisibility(
+                        visible = annotations.isToolbarVisible,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AnnotationToolbar(
+                                selectedTool = annotations.selectedTool,
+                                toolPreferences = annotations.toolPreferences,
+                                isFingerDrawingEnabled = annotations.isFingerDrawingEnabled,
+                                canUndo = annotations.canUndo,
+                                canRedo = annotations.canRedo,
+                                hasAnnotationsOnCurrentPage = annotations.hasAnnotationsOnPage(viewState.currentPageIndex),
+                                hasAnyAnnotations = annotations.hasAnyAnnotations,
+                                isExportingAnnotatedPdf = annotations.isExportingAnnotatedPdf,
+                                isExpanded = expandedLayout,
+                                onSelectTool = { onIntent(ReaderIntent.SelectAnnotationTool(it)) },
+                                onSelectColor = { onIntent(ReaderIntent.SelectAnnotationColor(it)) },
+                                onSelectStrokeWidthRatio = { onIntent(ReaderIntent.SelectStrokeWidthRatio(it)) },
+                                onSelectFontSizeRatio = { onIntent(ReaderIntent.SelectTextFontSizeRatio(it)) },
+                                onToggleFingerDrawing = { onIntent(ReaderIntent.SetFingerDrawingEnabled(it)) },
+                                onUndo = { onIntent(ReaderIntent.UndoAnnotation) },
+                                onRedo = { onIntent(ReaderIntent.RedoAnnotation) },
+                                onRequestClearPage = { onIntent(ReaderIntent.RequestClearCurrentPage) },
+                                onRequestExportAnnotatedPdf = { onIntent(ReaderIntent.RequestExportAnnotatedPdf) },
+                                onClose = { onIntent(ReaderIntent.ToggleAnnotationToolbar) }
+                            )
+                            HorizontalDivider(
+                                thickness = NeobrutalismMetrics.BorderWidth,
+                                color = colors.border
+                            )
+                        }
+                    }
+                }
+
                 if (isExpanded) {
                     // Tablet / Desktop layout with dedicated opaque Neo-Brutalism side panel
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -213,12 +290,77 @@ fun AdaptiveReaderScaffold(
                                 .background(colors.border)
                         )
 
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .background(colors.readerViewportBackground),
-                            contentAlignment = Alignment.Center
+                                .background(colors.readerViewportBackground)
+                        ) {
+                            toolbarContent(true)
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .background(colors.readerViewportBackground),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PdfDocumentViewport(
+                                    document = viewState.document,
+                                    repository = repository,
+                                    autoScrollEngine = autoScrollEngine,
+                                    isAutoScrolling = viewState.isAutoScrolling,
+                                    initialPageIndex = viewState.currentPageIndex,
+                                    initialZoomScale = viewState.zoomScale,
+                                    onPageChanged = { onIntent(ReaderIntent.PageChanged(it)) },
+                                    onScrollProgressChanged = { onIntent(ReaderIntent.ScrollProgressChanged(it)) },
+                                    onZoomScaleChanged = { onIntent(ReaderIntent.SetZoomScale(it)) },
+                                    onTap = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
+                                    onEndOfDocument = { onIntent(ReaderIntent.EndOfDocumentReached) },
+                                    annotationState = annotations,
+                                    onAnnotationInteractionStart = {
+                                        onIntent(ReaderIntent.AnnotationInteractionStarted)
+                                    },
+                                    onCommitStroke = { pageIdx, kind, points ->
+                                        onIntent(ReaderIntent.CommitStrokeAnnotation(pageIdx, kind, points))
+                                    },
+                                    onCommitShape = { pageIdx, kind, start, end ->
+                                        onIntent(ReaderIntent.CommitShapeAnnotation(pageIdx, kind, start, end))
+                                    },
+                                    onEraseAt = { pageIdx, prev, curr, aspect ->
+                                        onIntent(ReaderIntent.EraseAnnotationsAt(pageIdx, prev, curr, aspect))
+                                    },
+                                    onFinishEraseGesture = {
+                                        onIntent(ReaderIntent.FinishEraseGesture)
+                                    },
+                                    onCreateTextNote = { pageIdx, pos ->
+                                        onIntent(ReaderIntent.OpenNewTextNoteEditor(pageIdx, pos))
+                                    },
+                                    onEditTextNote = { annotationId ->
+                                        onIntent(ReaderIntent.OpenEditTextNoteEditor(annotationId))
+                                    },
+                                    onMoveTextNote = { annotationId, newPos ->
+                                        onIntent(ReaderIntent.MoveTextNote(annotationId, newPos))
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Phone / Compact layout: annotation toolbar docked at top, auto-scroll overlay at bottom
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.readerViewportBackground)
+                    ) {
+                        toolbarContent(false)
+
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .background(colors.readerViewportBackground)
                         ) {
                             PdfDocumentViewport(
                                 document = viewState.document,
@@ -232,47 +374,51 @@ fun AdaptiveReaderScaffold(
                                 onZoomScaleChanged = { onIntent(ReaderIntent.SetZoomScale(it)) },
                                 onTap = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
                                 onEndOfDocument = { onIntent(ReaderIntent.EndOfDocumentReached) },
+                                annotationState = annotations,
+                                onAnnotationInteractionStart = {
+                                    onIntent(ReaderIntent.AnnotationInteractionStarted)
+                                },
+                                onCommitStroke = { pageIdx, kind, points ->
+                                    onIntent(ReaderIntent.CommitStrokeAnnotation(pageIdx, kind, points))
+                                },
+                                onCommitShape = { pageIdx, kind, start, end ->
+                                    onIntent(ReaderIntent.CommitShapeAnnotation(pageIdx, kind, start, end))
+                                },
+                                onEraseAt = { pageIdx, prev, curr, aspect ->
+                                    onIntent(ReaderIntent.EraseAnnotationsAt(pageIdx, prev, curr, aspect))
+                                },
+                                onFinishEraseGesture = {
+                                    onIntent(ReaderIntent.FinishEraseGesture)
+                                },
+                                onCreateTextNote = { pageIdx, pos ->
+                                    onIntent(ReaderIntent.OpenNewTextNoteEditor(pageIdx, pos))
+                                },
+                                onEditTextNote = { annotationId ->
+                                    onIntent(ReaderIntent.OpenEditTextNoteEditor(annotationId))
+                                },
+                                onMoveTextNote = { annotationId, newPos ->
+                                    onIntent(ReaderIntent.MoveTextNote(annotationId, newPos))
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
-                        }
-                    }
-                } else {
-                    // Phone / Compact layout
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.readerViewportBackground)
-                    ) {
-                        PdfDocumentViewport(
-                            document = viewState.document,
-                            repository = repository,
-                            autoScrollEngine = autoScrollEngine,
-                            isAutoScrolling = viewState.isAutoScrolling,
-                            initialPageIndex = viewState.currentPageIndex,
-                            initialZoomScale = viewState.zoomScale,
-                            onPageChanged = { onIntent(ReaderIntent.PageChanged(it)) },
-                            onScrollProgressChanged = { onIntent(ReaderIntent.ScrollProgressChanged(it)) },
-                            onZoomScaleChanged = { onIntent(ReaderIntent.SetZoomScale(it)) },
-                            onTap = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
-                            onEndOfDocument = { onIntent(ReaderIntent.EndOfDocumentReached) }
-                        )
 
-                        FloatingAutoScrollOverlay(
-                            isVisible = viewState.isOverlayControlsVisible,
-                            isAutoScrolling = viewState.isAutoScrolling,
-                            currentSpeedPxPerSec = viewState.currentSpeedPxPerSec,
-                            activePreset = viewState.activePreset,
-                            onToggleAutoScroll = { onIntent(ReaderIntent.ToggleAutoScroll) },
-                            onSpeedChange = { onIntent(ReaderIntent.SetSpeed(it)) },
-                            onPresetSelect = { onIntent(ReaderIntent.SelectPreset(it)) },
-                            savedSpeedPxPerSec = viewState.documentSavedSpeedPxPerSec,
-                            onSaveCurrentSpeedAsDefault = { onIntent(ReaderIntent.SaveCurrentSpeedAsDocumentDefault) },
-                            onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .widthIn(max = 480.dp)
-                                .heightIn(max = maxHeight * 0.62f)
-                        )
+                            FloatingAutoScrollOverlay(
+                                isVisible = viewState.isOverlayControlsVisible,
+                                isAutoScrolling = viewState.isAutoScrolling,
+                                currentSpeedPxPerSec = viewState.currentSpeedPxPerSec,
+                                activePreset = viewState.activePreset,
+                                onToggleAutoScroll = { onIntent(ReaderIntent.ToggleAutoScroll) },
+                                onSpeedChange = { onIntent(ReaderIntent.SetSpeed(it)) },
+                                onPresetSelect = { onIntent(ReaderIntent.SelectPreset(it)) },
+                                savedSpeedPxPerSec = viewState.documentSavedSpeedPxPerSec,
+                                onSaveCurrentSpeedAsDefault = { onIntent(ReaderIntent.SaveCurrentSpeedAsDocumentDefault) },
+                                onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .widthIn(max = 480.dp)
+                                    .heightIn(max = maxHeight * 0.62f)
+                            )
+                        }
                     }
                 }
             } else {
@@ -312,6 +458,40 @@ fun AdaptiveReaderScaffold(
                         }
                     }
                 }
+            }
+
+            // Annotation dialogs (Text note editor, Clear page confirmation, Export progress)
+            annotations.editingTextNote?.let { draft ->
+                TextNoteEditorDialog(
+                    initialText = draft.initialText,
+                    initialColorArgb = draft.colorArgb,
+                    initialFontSizeRatio = draft.fontSizeRatio,
+                    isEditingExisting = draft.isEditing,
+                    onConfirm = { text, colorArgb, fontSizeRatio ->
+                        onIntent(ReaderIntent.ConfirmTextNote(text, colorArgb, fontSizeRatio))
+                    },
+                    onDismiss = {
+                        onIntent(ReaderIntent.DismissTextNoteEditor)
+                    },
+                    onDelete = draft.existingAnnotationId?.let { existingId ->
+                        { onIntent(ReaderIntent.DeleteTextNote(existingId)) }
+                    }
+                )
+            }
+
+            annotations.pendingClearPageIndex?.let { pageIdx ->
+                ClearPageConfirmationDialog(
+                    pageNumber = pageIdx + 1,
+                    annotationCount = annotations.annotationsForPage(pageIdx).size,
+                    onConfirm = { onIntent(ReaderIntent.ConfirmClearCurrentPage) },
+                    onDismiss = { onIntent(ReaderIntent.DismissClearCurrentPage) }
+                )
+            }
+
+            if (annotations.isExportingAnnotatedPdf) {
+                AnnotatedPdfExportProgressDialog(
+                    progressFraction = annotations.exportProgressFraction
+                )
             }
 
             ErrorDialog(

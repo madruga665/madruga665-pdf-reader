@@ -1,6 +1,7 @@
 package com.madruga665.pdfreader.ui.components
 
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -16,15 +17,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.ShapeKind
+import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.engine.AutoScrollEngine
 import com.madruga665.pdfreader.core.model.PdfDocument
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
+import com.madruga665.pdfreader.ui.reader.ReaderAnnotationState
+import kotlin.math.abs
 
 @Composable
 fun PdfDocumentViewport(
@@ -40,6 +48,15 @@ fun PdfDocumentViewport(
     onTap: () -> Unit,
     onEndOfDocument: () -> Unit,
     onUserTouchPause: () -> Unit = {},
+    annotationState: ReaderAnnotationState = ReaderAnnotationState(),
+    onAnnotationInteractionStart: () -> Unit = {},
+    onCommitStroke: (pageIndex: Int, kind: StrokeKind, points: List<NormalizedPoint>) -> Unit = { _, _, _ -> },
+    onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit = { _, _, _, _ -> },
+    onEraseAt: (pageIndex: Int, previousPoint: NormalizedPoint?, currentPoint: NormalizedPoint, pageAspectRatio: Float) -> Unit = { _, _, _, _ -> },
+    onFinishEraseGesture: () -> Unit = {},
+    onCreateTextNote: (pageIndex: Int, position: NormalizedPoint) -> Unit = { _, _ -> },
+    onEditTextNote: (annotationId: String) -> Unit = {},
+    onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val docKey = document.uri.toString()
@@ -47,12 +64,18 @@ fun PdfDocumentViewport(
     val listState = remember(docKey) {
         LazyListState(firstVisibleItemIndex = clampedInitialPage)
     }
+    val gestureCoordinator = remember(docKey) {
+        AnnotationGestureCoordinatorState()
+    }
     var zoomScale by remember(docKey) {
         mutableFloatStateOf(initialZoomScale.coerceIn(0.5f, 4.0f))
     }
     var lastReportedPage by remember(docKey) {
         mutableIntStateOf(clampedInitialPage)
     }
+
+    val latestFingerDrawingEnabled by rememberUpdatedState(annotationState.isFingerDrawingEnabled)
+    val latestOnTap by rememberUpdatedState(onTap)
 
     // Track active page index only when it actually changes after initial restoration
     val firstVisibleItemIndex by remember(listState) {
@@ -69,7 +92,7 @@ fun PdfDocumentViewport(
     }
 
     // Auto-scroll loop using frame-synced dispatchRawDelta.
-    // User touch interaction does NOT pause auto-scroll; pausing only happens via explicit button action.
+    // Pauses automatically upon annotation interaction (RN-05, RF-05) or explicit user action.
     LaunchedEffect(isAutoScrolling, listState) {
         if (!isAutoScrolling) return@LaunchedEffect
         var lastFrameNanos = 0L
@@ -92,31 +115,59 @@ fun PdfDocumentViewport(
         }
     }
 
+    val isUserScrollEnabled = !gestureCoordinator.shouldBlockViewportScroll(
+        isFingerDrawingEnabled = annotationState.isFingerDrawingEnabled
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(docKey, gestureCoordinator) {
                 detectTapGestures(
                     onTap = {
-                        onTap()
+                        if (!gestureCoordinator.isAnnotationGestureActive && !latestFingerDrawingEnabled) {
+                            latestOnTap()
+                        }
                     }
                 )
             }
-            .pointerInput(docKey) {
-                // Two-finger pinch-to-zoom without swallowing single-finger scroll drags
+            .pointerInput(docKey, gestureCoordinator) {
+                // Two-finger pinch-to-zoom (and 2-finger scroll when finger-draw mode is active)
+                // without interfering with single-finger scrolling or active stylus strokes (RN-01..RN-04).
                 awaitEachGesture {
                     var gestureZoomChanged = false
                     do {
                         val event = awaitPointerEvent()
-                        if (event.changes.size >= 2) {
+                        val touchChanges = event.changes.filter { it.type == PointerType.Touch }
+                        val hasStylus = event.changes.any {
+                            it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                        }
+
+                        if (!hasStylus &&
+                            !gestureCoordinator.isStylusStrokeActive &&
+                            touchChanges.size >= 2
+                        ) {
                             val zoom = event.calculateZoom()
-                            if (zoom != 1.0f) {
+                            val pan = event.calculatePan()
+                            var handled = false
+
+                            if (abs(zoom - 1.0f) > 0.001f) {
                                 zoomScale = (zoomScale * zoom).coerceIn(0.5f, 4.0f)
                                 gestureZoomChanged = true
-                                event.changes.forEach { it.consume() }
+                                handled = true
+                            }
+
+                            if (latestFingerDrawingEnabled && abs(pan.y) > 0.25f) {
+                                listState.dispatchRawDelta(-pan.y / zoomScale.coerceAtLeast(0.5f))
+                                handled = true
+                            }
+
+                            if (handled) {
+                                touchChanges.forEach { it.consume() }
                             }
                         }
                     } while (event.changes.any { it.pressed })
+
                     if (gestureZoomChanged) {
                         onZoomScaleChanged(zoomScale)
                     }
@@ -125,6 +176,7 @@ fun PdfDocumentViewport(
     ) {
         LazyColumn(
             state = listState,
+            userScrollEnabled = isUserScrollEnabled,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(
@@ -140,7 +192,23 @@ fun PdfDocumentViewport(
                 PdfPageItem(
                     pageIndex = pageIndex,
                     aspectRatio = ratio,
-                    repository = repository
+                    repository = repository,
+                    annotations = annotationState.annotationsForPage(pageIndex),
+                    selectedTool = annotationState.selectedTool,
+                    toolPreferences = annotationState.toolPreferences,
+                    isFingerDrawingEnabled = annotationState.isFingerDrawingEnabled,
+                    gestureCoordinator = gestureCoordinator,
+                    onAnnotationInteractionStart = {
+                        onUserTouchPause()
+                        onAnnotationInteractionStart()
+                    },
+                    onCommitStroke = onCommitStroke,
+                    onCommitShape = onCommitShape,
+                    onEraseAt = onEraseAt,
+                    onFinishEraseGesture = onFinishEraseGesture,
+                    onCreateTextNote = onCreateTextNote,
+                    onEditTextNote = onEditTextNote,
+                    onMoveTextNote = onMoveTextNote
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }

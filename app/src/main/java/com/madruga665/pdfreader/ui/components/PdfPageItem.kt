@@ -17,10 +17,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.annotations.AnnotationTool
+import com.madruga665.pdfreader.core.annotations.AnnotationToolPreferences
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.annotations.ShapeKind
+import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 
 @Composable
@@ -28,7 +35,20 @@ fun PdfPageItem(
     pageIndex: Int,
     aspectRatio: Float,
     repository: PdfDocumentRepository,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    annotations: List<PdfAnnotation> = emptyList(),
+    selectedTool: AnnotationTool = AnnotationTool.PEN,
+    toolPreferences: AnnotationToolPreferences = AnnotationToolPreferences.default(),
+    isFingerDrawingEnabled: Boolean = false,
+    gestureCoordinator: AnnotationGestureCoordinatorState? = null,
+    onAnnotationInteractionStart: () -> Unit = {},
+    onCommitStroke: (pageIndex: Int, kind: StrokeKind, points: List<NormalizedPoint>) -> Unit = { _, _, _ -> },
+    onCommitShape: (pageIndex: Int, kind: ShapeKind, start: NormalizedPoint, end: NormalizedPoint) -> Unit = { _, _, _, _ -> },
+    onEraseAt: (pageIndex: Int, previousPoint: NormalizedPoint?, currentPoint: NormalizedPoint, pageAspectRatio: Float) -> Unit = { _, _, _, _ -> },
+    onFinishEraseGesture: () -> Unit = {},
+    onCreateTextNote: (pageIndex: Int, position: NormalizedPoint) -> Unit = { _, _ -> },
+    onEditTextNote: (annotationId: String) -> Unit = {},
+    onMoveTextNote: (annotationId: String, newPosition: NormalizedPoint) -> Unit = { _, _ -> }
 ) {
     var bitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(pageIndex) { mutableStateOf(true) }
@@ -38,7 +58,8 @@ fun PdfPageItem(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(safeRatio),
+            .aspectRatio(safeRatio)
+            .clipToBounds(),
         contentAlignment = Alignment.Center
     ) {
         val density = LocalDensity.current
@@ -70,6 +91,26 @@ fun PdfPageItem(
             CircularProgressIndicator(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(16.dp)
+            )
+        }
+
+        if (gestureCoordinator != null) {
+            AnnotationPageOverlay(
+                pageIndex = pageIndex,
+                annotations = annotations,
+                selectedTool = selectedTool,
+                toolPreferences = toolPreferences,
+                isFingerDrawingEnabled = isFingerDrawingEnabled,
+                onAnnotationInteractionStart = onAnnotationInteractionStart,
+                onCommitStroke = onCommitStroke,
+                onCommitShape = onCommitShape,
+                onEraseAt = onEraseAt,
+                onFinishEraseGesture = onFinishEraseGesture,
+                onCreateTextNote = onCreateTextNote,
+                onEditTextNote = onEditTextNote,
+                onMoveTextNote = onMoveTextNote,
+                coordinatorState = gestureCoordinator,
+                modifier = Modifier.fillMaxSize()
             )
         }
     }
