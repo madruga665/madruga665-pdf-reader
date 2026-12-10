@@ -460,4 +460,14 @@ class ReaderViewModelTest {
     fun repository_exposesInjectedInstance() {
         assertSame(repository, viewModel.repository)
     }
+
+    @Test
+    fun defaultAnnotationsState_startsCollapsedWithPenAndFingerDrawingDisabled() {
+        val annotations = viewModel.viewState.value.annotations
+        assertFalse(annotations.isToolbarVisible)
+        assertFalse(annotations.isFingerDrawingEnabled)
+        assertFalse(annotations.hasAnyAnnotations)
+        assertFalse(annotations.canUndo)
+        assertFalse(annotations.canRedo)
+    }
 }

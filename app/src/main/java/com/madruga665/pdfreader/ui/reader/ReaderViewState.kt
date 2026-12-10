@@ -18,5 +18,6 @@ data class ReaderViewState(
     val activePreset: SpeedPreset = SpeedPreset.MEDIUM,
     val documentSavedSpeedPxPerSec: Float? = null,
     val isOverlayControlsVisible: Boolean = true,
-    val error: ReaderErrorState = ReaderErrorState.None
+    val error: ReaderErrorState = ReaderErrorState.None,
+    val annotations: ReaderAnnotationState = ReaderAnnotationState()
 )

@@ -7,4 +7,5 @@ sealed interface ReaderSideEffect {
     data class SpeedSavedForDocument(val speedPxPerSec: Float) : ReaderSideEffect
     data object SpeedResetToDefault : ReaderSideEffect
     data class LaunchRelinkPdfPicker(val documentId: String) : ReaderSideEffect
+    data class LaunchAnnotatedPdfExportPicker(val suggestedFileName: String) : ReaderSideEffect
 }
