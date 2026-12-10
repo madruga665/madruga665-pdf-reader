@@ -366,7 +366,7 @@ internal class AnnotationPageGestureSession(
                         commitActiveGesture(nowMs)
                     }
                     onHoverIndicatorChanged(
-                        if (eventType == PointerEventType.Exit) {
+                        if (eventType == PointerEventType.Exit || eventType == PointerEventType.Release) {
                             null
                         } else {
                             HoverIndicatorState(
@@ -403,7 +403,14 @@ internal class AnnotationPageGestureSession(
 
                     val stylusPressure = extractStylusPressure(stylusChange.pressure)
                     val postCancel = activeGesture
-                    if (postCancel == null) {
+                    if (postCancel != null && !postCancel.isFinger && postCancel.pointerId != stylusChange.id) {
+                        // Defensive cleanup: if a previous stylus/eraser gesture missed its release/cancel,
+                        // finalize/clear the stale gesture so the new PointerId starts cleanly instead of being dropped.
+                        cancelActiveGesture(revertErase = false, isDisposal = false)
+                    }
+
+                    val activeAfterCleanup = activeGesture
+                    if (activeAfterCleanup == null) {
                         startGesture(
                             pointerId = stylusChange.id,
                             isFinger = false,
@@ -416,10 +423,10 @@ internal class AnnotationPageGestureSession(
                             annotations = annotations,
                             toolPreferences = toolPreferences
                         )
-                    } else if (postCancel.pointerId == stylusChange.id) {
+                    } else if (activeAfterCleanup.pointerId == stylusChange.id) {
                         // Handle mid-gesture side-button toggle to/from temporary eraser (RN-08, RF-09).
                         if (decision.effectiveTool == AnnotationTool.ERASER &&
-                            postCancel !is ActivePageGesture.Erasing
+                            activeAfterCleanup !is ActivePageGesture.Erasing
                         ) {
                             commitActiveGesture(nowMs)
                             startGesture(
@@ -434,8 +441,8 @@ internal class AnnotationPageGestureSession(
                                 annotations = annotations,
                                 toolPreferences = toolPreferences
                             )
-                        } else if (postCancel is ActivePageGesture.Erasing &&
-                            postCancel.isTemporaryEraser &&
+                        } else if (activeAfterCleanup is ActivePageGesture.Erasing &&
+                            activeAfterCleanup.isTemporaryEraser &&
                             decision.effectiveTool != AnnotationTool.ERASER
                         ) {
                             commitActiveGesture(nowMs)
@@ -470,20 +477,33 @@ internal class AnnotationPageGestureSession(
             return
         }
 
-        // Clear hover on exit when no stylus pointer is in the event
-        if (eventType == PointerEventType.Exit) {
+        // Clear hover on exit or release when no stylus pointer is in the event
+        if (eventType == PointerEventType.Exit || eventType == PointerEventType.Release) {
             onHoverIndicatorChanged(null)
+        }
+
+        val current = activeGesture
+        if (current != null && !current.isFinger) {
+            // In Compose UI 1.7.5, SuspendingPointerInputModifierNodeImpl.onCancelPointerInput()
+            // synthesizes a PointerEvent with id = old.id, pressed = false, previousPressed = true,
+            // isInitiallyConsumed = true, and default type = PointerType.Touch (not Stylus/Eraser).
+            val trackedStylus = changes.firstOrNull { it.id == current.pointerId }
+            if (trackedStylus != null && !trackedStylus.pressed) {
+                cancelActiveGesture(revertErase = false, isDisposal = false)
+                onHoverIndicatorChanged(null)
+                trackedStylus.consume()
+                consumeRejectedPalmTouches(changes = touchChanges, isPalmRejectionActive = true)
+                return
+            }
+            if (touchChanges.isNotEmpty()) {
+                // Stylus is active; consume any lingering touch/palm changes without touching stylus gesture.
+                consumeRejectedPalmTouches(changes = touchChanges, isPalmRejectionActive = true)
+            }
+            return
         }
 
         // Touch-only handling
         if (touchChanges.isEmpty()) return
-
-        val current = activeGesture
-        if (current != null && !current.isFinger) {
-            // Stylus is active; consume any lingering touch/palm changes without touching stylus gesture.
-            consumeRejectedPalmTouches(changes = touchChanges, isPalmRejectionActive = true)
-            return
-        }
 
         if (current != null && current.isFinger) {
             if (StylusInputPolicy.shouldCancelActiveFingerStroke(

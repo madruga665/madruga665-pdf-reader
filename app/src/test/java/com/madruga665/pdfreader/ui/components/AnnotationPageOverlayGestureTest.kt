@@ -150,7 +150,7 @@ class AnnotationPageOverlayGestureTest {
         assertEquals(1, eraseCalls)
         assertEquals(0, committedStrokes)
 
-        // Lift stylus -> finishes temporary erase and returns to draw hover when side button released
+        // Lift stylus -> finishes temporary erase and clears hover on Release (avoids residual cursor on non-hover styluses)
         currentTimeMs = 1_050L
         session.onPointerEvent(
             changes = listOf(
@@ -175,6 +175,31 @@ class AnnotationPageOverlayGestureTest {
         )
         assertEquals(1, finishEraseCalls)
         assertEquals(0, committedStrokes)
+        assertNull(lastHover)
+
+        // Subsequent hover Move with side button released immediately restores draw hover indicator
+        currentTimeMs = 1_060L
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(
+                    id = 10L,
+                    type = PointerType.Stylus,
+                    pressed = false,
+                    previousPressed = false,
+                    x = 245f,
+                    y = 345f
+                )
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
         assertNotNull(lastHover)
         assertFalse(lastHover!!.isEraserPreview)
     }
@@ -735,6 +760,513 @@ class AnnotationPageOverlayGestureTest {
         assertEquals(0, createdCount)
     }
 
+    @Test
+    fun `onCancelPointerInput synthetic Touch release terminates active stylus stroke, unlocks scroll after 150ms cooldown, clears draft and allows next stroke`() = runTest {
+        val coordinator = AnnotationGestureCoordinatorState()
+        var currentTimeMs = 10_000L
+        val committedStrokes = mutableListOf<List<NormalizedPoint>>()
+        var liveDraft: LiveStrokeDraft? = null
+
+        val session = createSession(
+            pageIndex = 0,
+            coordinatorState = coordinator,
+            onCommitStroke = { _, _, points -> committedStrokes += points },
+            onLiveStrokeDraftChanged = { liveDraft = it },
+            clockMs = { currentTimeMs }
+        )
+
+        // Start active stylus PEN stroke with PointerId(100L)
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 100L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 120f, y = 180f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 100L, type = PointerType.Stylus, pressed = true, previousPressed = true, x = 220f, y = 260f)
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertTrue(coordinator.isStylusStrokeActive)
+        assertTrue(session.hasActiveGesture)
+        assertNotNull(liveDraft)
+        assertEquals(2, liveDraft!!.points.size)
+        assertTrue(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false))
+
+        // Compose UI 1.7.5 SuspendingPointerInputModifierNodeImpl.onCancelPointerInput() synthesizes
+        // a PointerInputChange with the stylus PointerId, pressed = false, previousPressed = true,
+        // isInitiallyConsumed = true, and default type = PointerType.Touch.
+        currentTimeMs = 10_040L
+        val syntheticCancel = pointerChange(
+            id = 100L,
+            type = PointerType.Touch,
+            pressed = false,
+            previousPressed = true,
+            x = 220f,
+            y = 260f,
+            isInitiallyConsumed = true
+        )
+        session.onPointerEvent(
+            changes = listOf(syntheticCancel),
+            eventType = PointerEventType.Release,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+
+        assertTrue(syntheticCancel.isConsumed)
+        assertFalse(coordinator.isStylusStrokeActive)
+        assertFalse(session.hasActiveGesture)
+        assertNull("Canceled stylus stroke must not leave a frozen live draft", liveDraft)
+        assertEquals(0, committedStrokes.size)
+
+        // Reactive 150ms palm cooldown must stay active immediately after cancel and unlock automatically after 150ms
+        assertTrue(coordinator.isInPalmCooldown)
+        assertTrue(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false))
+        assertTrue(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false, nowMs = currentTimeMs + 100L))
+
+        val cooldownToken = coordinator.stylusUpEventToken
+        val cooldownJob = launch {
+            delay(StylusInputPolicy.PALM_COOLDOWN_MS)
+            coordinator.clearPalmCooldown(expectedToken = cooldownToken)
+        }
+
+        advanceTimeBy(StylusInputPolicy.PALM_COOLDOWN_MS - 1L)
+        runCurrent()
+        assertTrue(coordinator.isInPalmCooldown)
+        assertTrue(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false))
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(cooldownJob.isCompleted)
+        assertFalse(coordinator.isInPalmCooldown)
+        assertFalse(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false))
+        assertFalse(
+            coordinator.shouldBlockViewportScroll(
+                isFingerDrawingEnabled = false,
+                nowMs = currentTimeMs + StylusInputPolicy.PALM_COOLDOWN_MS
+            )
+        )
+
+        // Next stylus touch with a brand-new PointerId(101L) must draw and commit normally
+        currentTimeMs = 10_300L
+        val nextDown = pointerChange(id = 101L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 300f, y = 400f)
+        session.onPointerEvent(
+            changes = listOf(nextDown),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertTrue(nextDown.isConsumed)
+        assertTrue(coordinator.isStylusStrokeActive)
+        assertTrue(session.hasActiveGesture)
+        assertNotNull(liveDraft)
+        assertEquals(1, liveDraft!!.points.size)
+
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 101L, type = PointerType.Stylus, pressed = true, previousPressed = true, x = 360f, y = 460f)
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(2, liveDraft!!.points.size)
+
+        currentTimeMs = 10_350L
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 101L, type = PointerType.Stylus, pressed = false, previousPressed = true, x = 360f, y = 460f)
+            ),
+            eventType = PointerEventType.Release,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertNull(liveDraft)
+        assertFalse(coordinator.isStylusStrokeActive)
+        assertFalse(session.hasActiveGesture)
+        assertEquals(1, committedStrokes.size)
+        assertEquals(2, committedStrokes.first().size)
+    }
+
+    @Test
+    fun `onCancelPointerInput synthetic Touch release finishes active stylus eraser gesture without leaking palm lock`() {
+        val coordinator = AnnotationGestureCoordinatorState()
+        var currentTimeMs = 20_000L
+        var eraseCalls = 0
+        var finishEraseCalls = 0
+        var cancelEraseCalls = 0
+        var committedStrokes = 0
+
+        val session = createSession(
+            pageIndex = 0,
+            coordinatorState = coordinator,
+            onCommitStroke = { _, _, _ -> committedStrokes++ },
+            onEraseAt = { _, _, _, _ -> eraseCalls++ },
+            onFinishEraseGesture = { finishEraseCalls++ },
+            onCancelEraseGesture = { cancelEraseCalls++ },
+            clockMs = { currentTimeMs }
+        )
+
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 110L, type = PointerType.Eraser, pressed = true, previousPressed = false, x = 200f, y = 200f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(1, eraseCalls)
+        assertTrue(coordinator.isStylusStrokeActive)
+        assertTrue(session.hasActiveGesture)
+
+        // Synthetic cancel event from Compose onCancelPointerInput() (type defaults to Touch, consumed = true)
+        currentTimeMs = 20_050L
+        val syntheticCancel = pointerChange(
+            id = 110L,
+            type = PointerType.Touch,
+            pressed = false,
+            previousPressed = true,
+            x = 200f,
+            y = 200f,
+            isInitiallyConsumed = true
+        )
+        session.onPointerEvent(
+            changes = listOf(syntheticCancel),
+            eventType = PointerEventType.Unknown,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+
+        assertTrue(syntheticCancel.isConsumed)
+        assertEquals(1, finishEraseCalls)
+        assertEquals(0, cancelEraseCalls)
+        assertFalse(coordinator.isStylusStrokeActive)
+        assertFalse(session.hasActiveGesture)
+        assertTrue(coordinator.isInPalmCooldown)
+        assertTrue(coordinator.shouldBlockViewportScroll(isFingerDrawingEnabled = false, nowMs = currentTimeMs + 50L))
+        assertFalse(
+            coordinator.shouldBlockViewportScroll(
+                isFingerDrawingEnabled = false,
+                nowMs = currentTimeMs + StylusInputPolicy.PALM_COOLDOWN_MS
+            )
+        )
+
+        // Next stylus stroke with a new PointerId(111L) draws and commits normally
+        currentTimeMs = 20_300L
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 111L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 150f, y = 150f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 111L, type = PointerType.Stylus, pressed = false, previousPressed = true, x = 180f, y = 180f)
+            ),
+            eventType = PointerEventType.Release,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(1, committedStrokes)
+        assertFalse(coordinator.isStylusStrokeActive)
+        assertFalse(session.hasActiveGesture)
+    }
+
+    @Test
+    fun `new stylus PointerId arriving while previous stylus gesture is still open cleans up stale gesture and starts new stroke`() {
+        val coordinator = AnnotationGestureCoordinatorState()
+        var currentTimeMs = 30_000L
+        val committedStrokes = mutableListOf<List<NormalizedPoint>>()
+        var liveDraft: LiveStrokeDraft? = null
+        var finishEraseCalls = 0
+
+        val session = createSession(
+            pageIndex = 0,
+            coordinatorState = coordinator,
+            onCommitStroke = { _, _, points -> committedStrokes += points },
+            onFinishEraseGesture = { finishEraseCalls++ },
+            onLiveStrokeDraftChanged = { liveDraft = it },
+            clockMs = { currentTimeMs }
+        )
+
+        // Start stylus stroke with PointerId(120L) and intentionally omit its release/cancel
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 120L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 100f, y = 100f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 120L, type = PointerType.Stylus, pressed = true, previousPressed = true, x = 160f, y = 160f)
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(2, liveDraft!!.points.size)
+
+        // New stylus touch with PointerId(121L) arrives -> must clean up stale PointerId(120L) and start new stroke
+        currentTimeMs = 30_100L
+        val replacementDown = pointerChange(
+            id = 121L,
+            type = PointerType.Stylus,
+            pressed = true,
+            previousPressed = false,
+            x = 400f,
+            y = 500f
+        )
+        session.onPointerEvent(
+            changes = listOf(replacementDown),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertTrue(replacementDown.isConsumed)
+        assertTrue(coordinator.isStylusStrokeActive)
+        assertTrue(session.hasActiveGesture)
+        assertNotNull(liveDraft)
+        assertEquals(1, liveDraft!!.points.size)
+        assertEquals(0.5f, liveDraft!!.points.first().x, 0.001f)
+        assertEquals(0.5f, liveDraft!!.points.first().y, 0.001f)
+
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 121L, type = PointerType.Stylus, pressed = true, previousPressed = true, x = 480f, y = 600f)
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 121L, type = PointerType.Stylus, pressed = false, previousPressed = true, x = 480f, y = 600f)
+            ),
+            eventType = PointerEventType.Release,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(1, committedStrokes.size)
+        assertEquals(2, committedStrokes.first().size)
+        assertEquals(0.5f, committedStrokes.first().first().x, 0.001f)
+        assertNull(liveDraft)
+
+        // Also verify a stale Eraser gesture is finalized via onFinishEraseGesture when a new stylus PointerId arrives
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 130L, type = PointerType.Eraser, pressed = true, previousPressed = false, x = 200f, y = 200f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 131L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 320f, y = 400f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertEquals(1, finishEraseCalls)
+        assertNotNull(liveDraft)
+        assertEquals(1, liveDraft!!.points.size)
+    }
+
+    @Test
+    fun `stylus Release clears HoverIndicatorState and subsequent Enter or Move restores it`() {
+        val coordinator = AnnotationGestureCoordinatorState()
+        var lastHover: HoverIndicatorState? = null
+
+        val session = createSession(
+            pageIndex = 0,
+            coordinatorState = coordinator,
+            onHoverIndicatorChanged = { lastHover = it }
+        )
+
+        // Hover Move sets indicator
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 140L, type = PointerType.Stylus, pressed = false, x = 120f, y = 240f)
+            ),
+            eventType = PointerEventType.Move,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertNotNull(lastHover)
+        assertEquals(Offset(120f, 240f), lastHover!!.positionPx)
+
+        // Press hides hover indicator while drawing
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 140L, type = PointerType.Stylus, pressed = true, previousPressed = false, x = 120f, y = 240f)
+            ),
+            eventType = PointerEventType.Press,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertNull(lastHover)
+
+        // Release must keep HoverIndicatorState cleared (no residual cursor on non-hover styluses)
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 140L, type = PointerType.Stylus, pressed = false, previousPressed = true, x = 150f, y = 280f)
+            ),
+            eventType = PointerEventType.Release,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertNull(lastHover)
+
+        // Hover-capable hardware emits Enter/Move next, immediately restoring the hover indicator
+        session.onPointerEvent(
+            changes = listOf(
+                pointerChange(id = 140L, type = PointerType.Stylus, pressed = false, previousPressed = false, x = 160f, y = 290f)
+            ),
+            eventType = PointerEventType.Enter,
+            buttons = PointerButtons(0),
+            widthPx = PAGE_WIDTH_PX,
+            heightPx = PAGE_HEIGHT_PX,
+            touchSlop = TOUCH_SLOP_PX,
+            annotations = emptyList(),
+            selectedTool = AnnotationTool.PEN,
+            toolPreferences = AnnotationToolPreferences.default(),
+            isFingerDrawingEnabled = false
+        )
+        assertNotNull(lastHover)
+        assertEquals(Offset(160f, 290f), lastHover!!.positionPx)
+        assertFalse(lastHover!!.isEraserPreview)
+    }
+
     private fun createSession(
         pageIndex: Int,
         coordinatorState: AnnotationGestureCoordinatorState,
@@ -747,6 +1279,9 @@ class AnnotationPageOverlayGestureTest {
         onCreateTextNote: (Int, NormalizedPoint) -> Unit = { _, _ -> },
         onEditTextNote: (String) -> Unit = {},
         onMoveTextNote: (String, NormalizedPoint) -> Unit = { _, _ -> },
+        onLiveStrokeDraftChanged: (LiveStrokeDraft?) -> Unit = {},
+        onLiveShapeDraftChanged: (LiveShapeDraft?) -> Unit = {},
+        onDraggingTextDraftChanged: (DraggingTextNoteDraft?) -> Unit = {},
         onHoverIndicatorChanged: (HoverIndicatorState?) -> Unit = {},
         clockMs: () -> Long = { 1_000L }
     ): AnnotationPageGestureSession = AnnotationPageGestureSession(
@@ -761,6 +1296,9 @@ class AnnotationPageOverlayGestureTest {
         onCreateTextNote = onCreateTextNote,
         onEditTextNote = onEditTextNote,
         onMoveTextNote = onMoveTextNote,
+        onLiveStrokeDraftChanged = onLiveStrokeDraftChanged,
+        onLiveShapeDraftChanged = onLiveShapeDraftChanged,
+        onDraggingTextDraftChanged = onDraggingTextDraftChanged,
         onHoverIndicatorChanged = onHoverIndicatorChanged,
         clockMs = clockMs
     )
@@ -772,7 +1310,8 @@ class AnnotationPageOverlayGestureTest {
         previousPressed: Boolean = pressed,
         x: Float,
         y: Float,
-        pressure: Float = if (type == PointerType.Stylus && pressed) 0.5f else 0.0f
+        pressure: Float = if (type == PointerType.Stylus && pressed) 0.5f else 0.0f,
+        isInitiallyConsumed: Boolean = false
     ): PointerInputChange = PointerInputChange(
         id = PointerId(id),
         uptimeMillis = 1_000L,
@@ -782,7 +1321,7 @@ class AnnotationPageOverlayGestureTest {
         previousUptimeMillis = 990L,
         previousPosition = Offset(x, y),
         previousPressed = previousPressed,
-        isInitiallyConsumed = false,
+        isInitiallyConsumed = isInitiallyConsumed,
         type = type
     )
 }
