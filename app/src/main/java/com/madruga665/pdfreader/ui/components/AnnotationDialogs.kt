@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,17 @@ object ClearPageDialogCopy {
     }
 }
 
+internal fun buildTextNoteDraftKey(
+    existingAnnotationId: String?,
+    pageIndex: Int,
+    positionX: Float,
+    positionY: Float
+): String = if (!existingAnnotationId.isNullOrBlank()) {
+    "edit:$existingAnnotationId"
+} else {
+    "new:$pageIndex:$positionX:$positionY"
+}
+
 /**
  * Standalone Neo-Brutalism dialog for creating or editing a [PdfAnnotation.TextNote]
  * with color selection, font-size selection, empty-text rejection, and delete support (RF-11, RF-12, CA-08).
@@ -114,15 +126,22 @@ fun TextNoteEditorDialog(
     isEditingExisting: Boolean,
     onConfirm: (text: String, colorArgb: Int, fontSizeRatio: Float) -> Unit,
     onDismiss: () -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    noteKey: String = ""
 ) {
     val colors = NeobrutalismTheme.colors
-    var textValue by remember(initialText, isEditingExisting) { mutableStateOf(initialText) }
-    var selectedColorArgb by remember(initialColorArgb, isEditingExisting) { mutableIntStateOf(initialColorArgb) }
-    var selectedFontSizeRatio by remember(initialFontSizeRatio, isEditingExisting) {
+    var textValue by rememberSaveable(noteKey, initialText, isEditingExisting) {
+        mutableStateOf(initialText)
+    }
+    var selectedColorArgb by rememberSaveable(noteKey, initialColorArgb, isEditingExisting) {
+        mutableIntStateOf(initialColorArgb)
+    }
+    var selectedFontSizeRatio by rememberSaveable(noteKey, initialFontSizeRatio, isEditingExisting) {
         mutableFloatStateOf(initialFontSizeRatio)
     }
-    var hasUserEdited by remember(initialText, isEditingExisting) { mutableStateOf(false) }
+    var hasUserEdited by rememberSaveable(noteKey, initialText, isEditingExisting) {
+        mutableStateOf(false)
+    }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
