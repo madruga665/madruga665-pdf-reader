@@ -1,9 +1,14 @@
 package com.madruga665.pdfreader.core.backup
 
+import com.madruga665.pdfreader.core.annotations.AnnotationPalette
+import com.madruga665.pdfreader.core.annotations.NormalizedPoint
+import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.FavoriteFolder
+import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -138,8 +143,121 @@ class SqliteBackupValidatorTest {
             assertEquals(1, success.summary.customSpeedsCount)
             assertEquals(1, success.summary.recentsCount)
             assertEquals(1, success.summary.favoriteFoldersCount)
+            assertEquals(0, success.summary.annotationsCount)
             assertEquals(1764100000000L, success.summary.exportedAt)
             assertEquals("1.0.0", success.summary.appVersion)
+        }
+    }
+
+    @Test
+    fun `accepts legacy v1 backup without pdf_annotations table with zero annotationsCount`() = runTest {
+        val (db, validator) = createValidator("host_v1.db")
+        db.use {
+            val v1File = tempFolder.newFile("legacy_v1_backup.db")
+            JdbcSqliteDriver(v1File, initializeSchema = false).use { v1Driver ->
+                v1Driver.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("PRAGMA user_version = 1")
+                    conn.execSQL(
+                        """
+                        INSERT INTO pdf_documents (
+                            id, document_uri, file_name, page_count, current_page_index,
+                            normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                            custom_default_speed_px_per_sec, last_accessed_at,
+                            is_in_recents, is_available, created_at, updated_at
+                        ) VALUES ('v1-doc', 'content://pdf/v1.pdf', 'v1.pdf', 8, 2, 0.25, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+                        """.trimIndent()
+                    )
+                }
+            }
+
+            val result = validator.validateAndRead(v1File)
+            assertTrue(result is BackupParseResult.Success)
+            val success = result as BackupParseResult.Success
+            assertEquals(1, success.payload.schemaVersion)
+            assertEquals(1, success.summary.sessionsCount)
+            assertEquals(0, success.summary.annotationsCount)
+            assertTrue(success.payload.annotations.isEmpty())
+        }
+    }
+
+    @Test
+    fun `reads v2 backup annotations and returns accurate annotationsCount`() = runTest {
+        val (db, validator) = createValidator("host_v2.db")
+        db.use {
+            val v2File = tempFolder.newFile("v2_with_annotations.db")
+            SqliteAppDatabase(JdbcSqliteDriver(v2File)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                val annRepo = SqliteAnnotationRepository(backupDb)
+                val doc = store.registerOrOpenDocument("content://pdf/notes.pdf", "notes.pdf", 6, 1000L)
+                annRepo.upsertAnnotations(
+                    listOf(
+                        PdfAnnotation.Stroke(
+                            id = "ann-1",
+                            documentId = doc.id,
+                            pageIndex = 0,
+                            kind = StrokeKind.PEN,
+                            points = listOf(NormalizedPoint(0.1f, 0.2f, 0.6f)),
+                            colorArgb = AnnotationPalette.INK_BLACK,
+                            strokeWidthRatio = 0.0045f,
+                            zOrder = 0,
+                            createdAt = 1000L,
+                            updatedAt = 1000L
+                        ),
+                        PdfAnnotation.TextNote(
+                            id = "ann-2",
+                            documentId = doc.id,
+                            pageIndex = 1,
+                            position = NormalizedPoint(0.4f, 0.5f),
+                            text = "Ponto importante",
+                            colorArgb = AnnotationPalette.REVIEW_RED,
+                            fontSizeRatio = 0.028f,
+                            zOrder = 0,
+                            createdAt = 1010L,
+                            updatedAt = 1010L
+                        )
+                    )
+                )
+            }
+
+            val result = validator.validateAndRead(v2File)
+            assertTrue(result is BackupParseResult.Success)
+            val success = result as BackupParseResult.Success
+            assertEquals(2, success.payload.schemaVersion)
+            assertEquals(2, success.summary.annotationsCount)
+            assertEquals(2, success.payload.annotations.size)
+            assertEquals(setOf("ann-1", "ann-2"), success.payload.annotations.map { it.id }.toSet())
+        }
+    }
+
+    @Test
+    fun `rejects v2 backup missing pdf_annotations table or required columns with INVALID_STRUCTURE`() = runTest {
+        val (db, validator) = createValidator("host_v2_invalid.db")
+        db.use {
+            // Case 1: user_version = 2 but pdf_annotations table does not exist
+            val missingTableFile = tempFolder.newFile("v2_missing_table.db")
+            JdbcSqliteDriver(missingTableFile, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("PRAGMA user_version = 2")
+                }
+            }
+            val missingTableResult = validator.validateAndRead(missingTableFile)
+            assertTrue(missingTableResult is BackupParseResult.Failure)
+            assertEquals(BackupErrorReason.INVALID_STRUCTURE, (missingTableResult as BackupParseResult.Failure).reason)
+
+            // Case 2: user_version = 2 with pdf_annotations missing required columns (e.g. payload_json)
+            val missingColsFile = tempFolder.newFile("v2_missing_cols.db")
+            JdbcSqliteDriver(missingColsFile, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("CREATE TABLE pdf_annotations (id TEXT PRIMARY KEY NOT NULL, document_id TEXT NOT NULL)")
+                    conn.execSQL("PRAGMA user_version = 2")
+                }
+            }
+            val missingColsResult = validator.validateAndRead(missingColsFile)
+            assertTrue(missingColsResult is BackupParseResult.Failure)
+            assertEquals(BackupErrorReason.INVALID_STRUCTURE, (missingColsResult as BackupParseResult.Failure).reason)
         }
     }
 }
