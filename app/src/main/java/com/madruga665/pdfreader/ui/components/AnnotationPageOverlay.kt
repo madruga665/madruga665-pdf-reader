@@ -77,6 +77,7 @@ import kotlin.math.roundToInt
 @Stable
 class AnnotationGestureCoordinatorState {
     private val activeTouchPointersByPage = mutableMapOf<Int, Set<PointerId>>()
+    private var activeViewportTouchPointers: Set<PointerId> = emptySet()
 
     var isStylusStrokeActive by mutableStateOf(false)
         private set
@@ -143,8 +144,32 @@ class AnnotationGestureCoordinatorState {
         return recalculateActiveTouchCount()
     }
 
+    fun updateViewportActiveTouchPointers(
+        pressedTouchPointerIds: Set<PointerId>
+    ): Int {
+        activeViewportTouchPointers = if (pressedTouchPointerIds.isEmpty()) {
+            emptySet()
+        } else {
+            HashSet(pressedTouchPointerIds)
+        }
+        return recalculateActiveTouchCount()
+    }
+
+    fun clearViewportTouchPointers(): Int {
+        activeViewportTouchPointers = emptySet()
+        return recalculateActiveTouchCount()
+    }
+
+    fun clearAllTouchPointers(): Int {
+        activeTouchPointersByPage.clear()
+        activeViewportTouchPointers = emptySet()
+        activeTouchPointerCount = 0
+        return 0
+    }
+
     fun updateActiveTouchCount(count: Int) {
         activeTouchPointersByPage.clear()
+        activeViewportTouchPointers = emptySet()
         activeTouchPointerCount = count.coerceAtLeast(0)
     }
 
@@ -184,7 +209,7 @@ class AnnotationGestureCoordinatorState {
     )
 
     private fun recalculateActiveTouchCount(): Int {
-        val union = HashSet<PointerId>()
+        val union = HashSet<PointerId>(activeViewportTouchPointers)
         for (ids in activeTouchPointersByPage.values) {
             union.addAll(ids)
         }
@@ -322,18 +347,20 @@ internal class AnnotationPageGestureSession(
         annotations: List<PdfAnnotation>,
         selectedTool: AnnotationTool,
         toolPreferences: AnnotationToolPreferences,
-        isFingerDrawingEnabled: Boolean
+        isFingerDrawingEnabled: Boolean,
+        zoomScale: Float = 1.0f
     ) {
         val touchChanges = changes.filter { it.type == PointerType.Touch }
         val pressedTouchChanges = touchChanges.filter { it.pressed }
-        val globalTouchCount = if (touchChanges.isNotEmpty()) {
-            coordinatorState.updatePageActiveTouchPointers(
-                pageIndex = pageIndex,
-                pressedTouchPointerIds = pressedTouchChanges.mapTo(HashSet()) { it.id }
-            )
+        val pressedTouchIds = if (pressedTouchChanges.isEmpty()) {
+            emptySet()
         } else {
-            coordinatorState.activeTouchPointerCount
+            pressedTouchChanges.mapTo(HashSet()) { it.id }
         }
+        val globalTouchCount = coordinatorState.updatePageActiveTouchPointers(
+            pageIndex = pageIndex,
+            pressedTouchPointerIds = pressedTouchIds
+        )
 
         val stylusChange = changes.firstOrNull {
             it.type == PointerType.Stylus || it.type == PointerType.Eraser
@@ -364,6 +391,8 @@ internal class AnnotationPageGestureSession(
                     val current = activeGesture
                     if (current != null && !current.isFinger) {
                         commitActiveGesture(nowMs)
+                    } else if (current != null && current.isFinger && pressedTouchChanges.isEmpty()) {
+                        cancelActiveGesture(revertErase = true, isDisposal = false)
                     }
                     onHoverIndicatorChanged(
                         if (eventType == PointerEventType.Exit || eventType == PointerEventType.Release) {
@@ -464,7 +493,8 @@ internal class AnnotationPageGestureSession(
                                 pressure = stylusPressure,
                                 widthPx = widthPx,
                                 heightPx = heightPx,
-                                touchSlop = touchSlop
+                                touchSlop = touchSlop,
+                                zoomScale = zoomScale
                             )
                         }
                     }
@@ -503,7 +533,12 @@ internal class AnnotationPageGestureSession(
         }
 
         // Touch-only handling
-        if (touchChanges.isEmpty()) return
+        if (touchChanges.isEmpty()) {
+            if (current != null && current.isFinger && eventType == PointerEventType.Unknown) {
+                cancelActiveGesture(revertErase = true, isDisposal = false)
+            }
+            return
+        }
 
         if (current != null && current.isFinger) {
             if (StylusInputPolicy.shouldCancelActiveFingerStroke(
@@ -526,14 +561,23 @@ internal class AnnotationPageGestureSession(
                         pressure = null,
                         widthPx = widthPx,
                         heightPx = heightPx,
-                        touchSlop = touchSlop
+                        touchSlop = touchSlop,
+                        zoomScale = zoomScale
                     )
+                } else if (tracked.isConsumed || eventType == PointerEventType.Unknown) {
+                    // Compose UI 1.7.5 onCancelPointerInput() synthesizes pressed = false,
+                    // previousPressed = true, isInitiallyConsumed = true (and/or Unknown event type).
+                    cancelActiveGesture(revertErase = true, isDisposal = false)
                 } else {
                     commitActiveGesture(clockMs())
                 }
                 tracked.consume()
             } else if (pressedTouchChanges.isEmpty()) {
-                commitActiveGesture(clockMs())
+                if (eventType == PointerEventType.Unknown || touchChanges.all { it.isConsumed }) {
+                    cancelActiveGesture(revertErase = true, isDisposal = false)
+                } else {
+                    commitActiveGesture(clockMs())
+                }
             }
             return
         }
@@ -783,19 +827,45 @@ internal class AnnotationPageGestureSession(
 
             AnnotationTool.TEXT -> {
                 val cleanNorm = normPoint.copy(pressure = null)
+                val pageAspectRatio = currentAspectRatio(widthPx, heightPx)
                 val hitNote = AnnotationHitTester.findTopmostTextNoteAt(
                     annotations = annotations,
                     point = cleanNorm,
-                    pageAspectRatio = currentAspectRatio(widthPx, heightPx)
+                    pageAspectRatio = pageAspectRatio
+                ) ?: findTopmostClampedTextNoteAt(
+                    annotations = annotations,
+                    point = cleanNorm,
+                    pageAspectRatio = pageAspectRatio
                 )
+                val startPos = if (hitNote != null) {
+                    clampExistingTextNotePosition(
+                        rawX = hitNote.position.x,
+                        rawY = hitNote.position.y,
+                        note = hitNote,
+                        pageAspectRatio = pageAspectRatio
+                    )
+                } else {
+                    clampNewTextNotePosition(
+                        rawPosition = cleanNorm,
+                        fontSizeRatio = style.fontSizeRatio,
+                        pageAspectRatio = pageAspectRatio
+                    )
+                }
+                val (grabOffsetX, grabOffsetY) = if (hitNote != null) {
+                    val boxSize = estimateExistingTextNoteVisibleSize(hitNote, pageAspectRatio)
+                    (cleanNorm.x - startPos.x).coerceIn(0.0f, boxSize.widthNorm) to
+                        (cleanNorm.y - startPos.y).coerceIn(0.0f, boxSize.heightNorm)
+                } else {
+                    0.0f to 0.0f
+                }
                 ActivePageGesture.InteractingText(
                     pointerId = pointerId,
                     isFinger = isFinger,
                     existingNote = hitNote,
-                    grabOffsetNormX = if (hitNote != null) cleanNorm.x - hitNote.position.x else 0f,
-                    grabOffsetNormY = if (hitNote != null) cleanNorm.y - hitNote.position.y else 0f,
+                    grabOffsetNormX = grabOffsetX,
+                    grabOffsetNormY = grabOffsetY,
                     downPx = position,
-                    currentPosition = hitNote?.position ?: cleanNorm,
+                    currentPosition = startPos,
                     isDragging = false
                 )
             }
@@ -807,7 +877,8 @@ internal class AnnotationPageGestureSession(
         pressure: Float?,
         widthPx: Float,
         heightPx: Float,
-        touchSlop: Float
+        touchSlop: Float,
+        zoomScale: Float
     ) {
         val gesture = activeGesture ?: return
         when (gesture) {
@@ -863,15 +934,17 @@ internal class AnnotationPageGestureSession(
                     (position.x - gesture.downPx.x).toDouble(),
                     (position.y - gesture.downPx.y).toDouble()
                 ).toFloat()
-                if (!gesture.isDragging && dist >= touchSlop) {
+                val safeZoom = if (zoomScale.isFinite()) zoomScale.coerceAtLeast(0.5f) else 1.0f
+                if (!gesture.isDragging && dist * safeZoom >= touchSlop) {
                     gesture.isDragging = true
                 }
                 if (gesture.isDragging) {
                     val pointerNorm = toNormalized(position, pressure = null, widthPx = widthPx, heightPx = heightPx)
-                    val clampedPos = NormalizedPoint.clamped(
-                        x = pointerNorm.x - gesture.grabOffsetNormX,
-                        y = pointerNorm.y - gesture.grabOffsetNormY,
-                        pressure = null
+                    val clampedPos = clampExistingTextNotePosition(
+                        rawX = pointerNorm.x - gesture.grabOffsetNormX,
+                        rawY = pointerNorm.y - gesture.grabOffsetNormY,
+                        note = existing,
+                        pageAspectRatio = currentAspectRatio(widthPx, heightPx)
                     )
                     gesture.currentPosition = clampedPos
                     onDraggingTextDraftChanged(
@@ -913,6 +986,7 @@ fun AnnotationPageOverlay(
     modifier: Modifier = Modifier,
     onCancelEraseGesture: () -> Unit = {},
     coordinatorState: AnnotationGestureCoordinatorState = rememberAnnotationGestureCoordinatorState(),
+    zoomScale: Float = 1.0f,
     clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     val density = LocalDensity.current
@@ -922,6 +996,7 @@ fun AnnotationPageOverlay(
     val latestSelectedTool by rememberUpdatedState(selectedTool)
     val latestToolPreferences by rememberUpdatedState(toolPreferences)
     val latestFingerEnabled by rememberUpdatedState(isFingerDrawingEnabled)
+    val latestZoomScale by rememberUpdatedState(zoomScale)
     val latestOnInteractionStart by rememberUpdatedState(onAnnotationInteractionStart)
     val latestOnCommitStroke by rememberUpdatedState(onCommitStroke)
     val latestOnCommitShape by rememberUpdatedState(onCommitShape)
@@ -969,14 +1044,8 @@ fun AnnotationPageOverlay(
         gestureSession.onCoordinatorStateChanged(isFingerDrawingEnabled = latestFingerEnabled)
     }
 
-    val orderedAnnotations = remember(annotations) {
-        annotations.sortedWith(ANNOTATION_RENDER_ORDER)
-    }
-    val canvasAnnotations = remember(orderedAnnotations) {
-        orderedAnnotations.filter { it !is PdfAnnotation.TextNote }
-    }
-    val textNotes = remember(orderedAnnotations) {
-        orderedAnnotations.filterIsInstance<PdfAnnotation.TextNote>()
+    val renderLayers = remember(annotations) {
+        buildAnnotationRenderLayers(annotations)
     }
 
     BoxWithConstraints(
@@ -1011,7 +1080,8 @@ fun AnnotationPageOverlay(
                                 annotations = latestAnnotations,
                                 selectedTool = latestSelectedTool,
                                 toolPreferences = latestToolPreferences,
-                                isFingerDrawingEnabled = latestFingerEnabled
+                                isFingerDrawingEnabled = latestFingerEnabled,
+                                zoomScale = latestZoomScale
                             )
                         }
                     }
@@ -1024,92 +1094,111 @@ fun AnnotationPageOverlay(
         val fallbackHeightPx = with(density) { maxHeight.toPx() }
         val pageWidthPx = if (overlaySize.width > 0) overlaySize.width.toFloat() else fallbackWidthPx
         val pageHeightPx = if (overlaySize.height > 0) overlaySize.height.toFloat() else fallbackHeightPx
-
-        // Layer 1: Persisted strokes and shapes (redrawn only when persisted list or page size changes)
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds()
-        ) {
-            for (annotation in canvasAnnotations) {
-                when (annotation) {
-                    is PdfAnnotation.Stroke -> drawStrokeAnnotation(
-                        kind = annotation.kind,
-                        points = annotation.points,
-                        colorArgb = annotation.colorArgb,
-                        strokeWidthRatio = annotation.strokeWidthRatio,
-                        opacity = annotation.opacity
-                    )
-
-                    is PdfAnnotation.Shape -> drawShapeAnnotation(
-                        kind = annotation.kind,
-                        start = annotation.start,
-                        end = annotation.end,
-                        colorArgb = annotation.colorArgb,
-                        strokeWidthRatio = annotation.strokeWidthRatio,
-                        opacity = annotation.opacity
-                    )
-
-                    is PdfAnnotation.TextNote -> Unit
-                }
-            }
+        val pageAspectRatio = if (pageWidthPx > 0f && pageHeightPx > 0f) {
+            pageWidthPx / pageHeightPx
+        } else {
+            0.75f
         }
 
-        // Layer 2: Persisted TextNote annotations (interactive via Text tool; live offset while dragging)
-        if (textNotes.isNotEmpty() && pageWidthPx > 0f && pageHeightPx > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-            ) {
-                val showEditHints = selectedTool == AnnotationTool.TEXT
-                val dragging = draggingTextDraft
+        val showEditHints = selectedTool == AnnotationTool.TEXT
+        val dragging = draggingTextDraft
 
-                for (note in textNotes) {
-                    val effectivePos = if (dragging != null && dragging.annotationId == note.id) {
-                        dragging.position
-                    } else {
-                        note.position
-                    }
-                    val isBeingDragged = dragging != null && dragging.annotationId == note.id
-                    val posPx = AnnotationCoordinateMapper.toPagePixels(effectivePos, pageWidthPx, pageHeightPx)
-                    val fontSizePx = AnnotationCoordinateMapper.fontSizeToPixels(note.fontSizeRatio, pageWidthPx)
-                        .coerceAtLeast(8f)
-                    val availableWidthPx = (pageWidthPx - posPx.x).coerceAtLeast(fontSizePx * 2f)
-                    val maxBoxWidthPx = min(note.maxWidthRatio * pageWidthPx, availableWidthPx)
-                    val maxBoxWidthDp = with(density) { maxBoxWidthPx.toDp() }
-                    val fontSizeSp = with(density) { fontSizePx.toSp() }
-                    val lineHeightSp = with(density) { (fontSizePx * TEXT_LINE_SPACING_MULTIPLIER).toSp() }
-
-                    val noteColor = Color(note.colorArgb).copy(
-                        alpha = AnnotationConstraints.sanitizeOpacity(note.opacity)
-                    )
-
-                    Box(
+        // Persisted annotations interleaved in strict (zOrder ASC, createdAt ASC) order
+        // matching AndroidCanvasAnnotationRenderer export stacking.
+        for (layer in renderLayers) {
+            when (layer) {
+                is AnnotationRenderLayer.CanvasBatch -> {
+                    Canvas(
                         modifier = Modifier
-                            .offset { IntOffset(posPx.x.roundToInt(), posPx.y.roundToInt()) }
-                            .widthIn(max = maxBoxWidthDp)
-                            .then(
-                                if (isBeingDragged || showEditHints) {
-                                    Modifier
-                                        .border(
-                                            width = if (isBeingDragged) 2.dp else 1.dp,
-                                            color = if (isBeingDragged) neoColors.accentOrange else neoColors.accentBlue,
-                                            shape = RoundedCornerShape(4.dp)
-                                        )
-                                        .padding(horizontal = 3.dp, vertical = 1.dp)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .testTag("annotation_text_note_${note.id}")
+                            .fillMaxSize()
+                            .clipToBounds()
                     ) {
-                        Text(
-                            text = note.text,
-                            color = noteColor,
-                            fontSize = fontSizeSp,
-                            lineHeight = lineHeightSp
-                        )
+                        for (annotation in layer.annotations) {
+                            when (annotation) {
+                                is PdfAnnotation.Stroke -> drawStrokeAnnotation(
+                                    kind = annotation.kind,
+                                    points = annotation.points,
+                                    colorArgb = annotation.colorArgb,
+                                    strokeWidthRatio = annotation.strokeWidthRatio,
+                                    opacity = annotation.opacity
+                                )
+
+                                is PdfAnnotation.Shape -> drawShapeAnnotation(
+                                    kind = annotation.kind,
+                                    start = annotation.start,
+                                    end = annotation.end,
+                                    colorArgb = annotation.colorArgb,
+                                    strokeWidthRatio = annotation.strokeWidthRatio,
+                                    opacity = annotation.opacity
+                                )
+
+                                is PdfAnnotation.TextNote -> Unit
+                            }
+                        }
+                    }
+                }
+
+                is AnnotationRenderLayer.TextNoteBatch -> {
+                    if (pageWidthPx > 0f && pageHeightPx > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                        ) {
+                            for (note in layer.notes) {
+                                val effectivePos = if (dragging != null && dragging.annotationId == note.id) {
+                                    dragging.position
+                                } else {
+                                    note.position
+                                }
+                                val safePos = clampExistingTextNotePosition(
+                                    rawX = effectivePos.x,
+                                    rawY = effectivePos.y,
+                                    note = note,
+                                    pageAspectRatio = pageAspectRatio
+                                )
+                                val isBeingDragged = dragging != null && dragging.annotationId == note.id
+                                val posPx = AnnotationCoordinateMapper.toPagePixels(safePos, pageWidthPx, pageHeightPx)
+                                val fontSizePx = AnnotationCoordinateMapper.fontSizeToPixels(note.fontSizeRatio, pageWidthPx)
+                                    .coerceAtLeast(8f)
+                                val availableWidthPx = (pageWidthPx - posPx.x).coerceAtLeast(fontSizePx * 2f)
+                                val maxBoxWidthPx = min(note.maxWidthRatio * pageWidthPx, availableWidthPx)
+                                val maxBoxWidthDp = with(density) { maxBoxWidthPx.toDp() }
+                                val fontSizeSp = with(density) { fontSizePx.toSp() }
+                                val lineHeightSp = with(density) { (fontSizePx * TEXT_LINE_SPACING_MULTIPLIER).toSp() }
+
+                                val noteColor = Color(note.colorArgb).copy(
+                                    alpha = AnnotationConstraints.sanitizeOpacity(note.opacity)
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(posPx.x.roundToInt(), posPx.y.roundToInt()) }
+                                        .widthIn(max = maxBoxWidthDp)
+                                        .then(
+                                            if (isBeingDragged || showEditHints) {
+                                                Modifier
+                                                    .border(
+                                                        width = if (isBeingDragged) 2.dp else 1.dp,
+                                                        color = if (isBeingDragged) neoColors.accentOrange else neoColors.accentBlue,
+                                                        shape = RoundedCornerShape(4.dp)
+                                                    )
+                                                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .testTag("annotation_text_note_${note.id}")
+                                ) {
+                                    Text(
+                                        text = note.text,
+                                        color = noteColor,
+                                        fontSize = fontSizeSp,
+                                        lineHeight = lineHeightSp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1441,9 +1530,164 @@ private fun extractStylusPressure(rawPressure: Float): Float? =
 private fun isZeroLength(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
     abs(x2 - x1) < 0.001f && abs(y2 - y1) < 0.001f
 
+internal sealed interface AnnotationRenderLayer {
+    data class CanvasBatch(val annotations: List<PdfAnnotation>) : AnnotationRenderLayer
+    data class TextNoteBatch(val notes: List<PdfAnnotation.TextNote>) : AnnotationRenderLayer
+}
+
+internal fun buildAnnotationRenderLayers(
+    annotations: List<PdfAnnotation>
+): List<AnnotationRenderLayer> {
+    if (annotations.isEmpty()) return emptyList()
+    val ordered = annotations.sortedWith(ANNOTATION_RENDER_ORDER)
+    val layers = mutableListOf<AnnotationRenderLayer>()
+    val currentCanvas = mutableListOf<PdfAnnotation>()
+    val currentNotes = mutableListOf<PdfAnnotation.TextNote>()
+
+    fun flushCanvas() {
+        if (currentCanvas.isNotEmpty()) {
+            layers += AnnotationRenderLayer.CanvasBatch(currentCanvas.toList())
+            currentCanvas.clear()
+        }
+    }
+
+    fun flushNotes() {
+        if (currentNotes.isNotEmpty()) {
+            layers += AnnotationRenderLayer.TextNoteBatch(currentNotes.toList())
+            currentNotes.clear()
+        }
+    }
+
+    for (annotation in ordered) {
+        if (annotation is PdfAnnotation.TextNote) {
+            flushCanvas()
+            currentNotes += annotation
+        } else {
+            flushNotes()
+            currentCanvas += annotation
+        }
+    }
+    flushCanvas()
+    flushNotes()
+    return layers
+}
+
+internal data class TextNoteVisibleSizeNorm(
+    val widthNorm: Float,
+    val heightNorm: Float
+)
+
+internal fun estimateNewTextNoteVisibleSize(
+    fontSizeRatio: Float,
+    pageAspectRatio: Float
+): TextNoteVisibleSizeNorm {
+    val safeAspect = sanitizePageAspectRatio(pageAspectRatio)
+    val safeFont = AnnotationConstraints.sanitizeFontSizeRatio(fontSizeRatio)
+    val widthNorm = maxOf(
+        safeFont * NEW_TEXT_NOTE_MIN_WIDTH_FONT_MULTIPLIER,
+        AnnotationConstraints.MIN_TEXT_MAX_WIDTH_RATIO
+    ).coerceIn(0.05f, 0.5f)
+    val heightNorm = maxOf(
+        safeFont * NEW_TEXT_NOTE_MIN_HEIGHT_FONT_MULTIPLIER * safeAspect,
+        MIN_TEXT_VISIBLE_HEIGHT_NORM
+    ).coerceIn(0.03f, 0.5f)
+    return TextNoteVisibleSizeNorm(widthNorm = widthNorm, heightNorm = heightNorm)
+}
+
+internal fun estimateExistingTextNoteVisibleSize(
+    note: PdfAnnotation.TextNote,
+    pageAspectRatio: Float
+): TextNoteVisibleSizeNorm {
+    val safeAspect = sanitizePageAspectRatio(pageAspectRatio)
+    val naturalBounds = AnnotationGeometry.estimateTextNoteBounds(
+        note = note.copy(position = NormalizedPoint(0.0f, 0.0f)),
+        pageAspectRatio = safeAspect
+    )
+    val minWidth = maxOf(
+        note.fontSizeRatio * EXISTING_TEXT_NOTE_MIN_WIDTH_FONT_MULTIPLIER,
+        MIN_TEXT_VISIBLE_WIDTH_NORM
+    )
+    val minHeight = maxOf(
+        note.fontSizeRatio * EXISTING_TEXT_NOTE_MIN_HEIGHT_FONT_MULTIPLIER * safeAspect,
+        MIN_TEXT_VISIBLE_HEIGHT_NORM
+    )
+    val widthNorm = maxOf(naturalBounds.width, minWidth).coerceIn(0.05f, 0.95f)
+    val heightNorm = maxOf(naturalBounds.height, minHeight).coerceIn(0.03f, 0.95f)
+    return TextNoteVisibleSizeNorm(widthNorm = widthNorm, heightNorm = heightNorm)
+}
+
+internal fun clampNewTextNotePosition(
+    rawPosition: NormalizedPoint,
+    fontSizeRatio: Float,
+    pageAspectRatio: Float
+): NormalizedPoint {
+    val size = estimateNewTextNoteVisibleSize(fontSizeRatio, pageAspectRatio)
+    return clampTextNotePositionToVisibleBounds(rawPosition.x, rawPosition.y, size)
+}
+
+internal fun clampExistingTextNotePosition(
+    rawX: Float,
+    rawY: Float,
+    note: PdfAnnotation.TextNote,
+    pageAspectRatio: Float
+): NormalizedPoint {
+    val size = estimateExistingTextNoteVisibleSize(note, pageAspectRatio)
+    return clampTextNotePositionToVisibleBounds(rawX, rawY, size)
+}
+
+internal fun clampTextNotePositionToVisibleBounds(
+    rawX: Float,
+    rawY: Float,
+    visibleSize: TextNoteVisibleSizeNorm
+): NormalizedPoint {
+    val maxX = (1.0f - visibleSize.widthNorm).coerceIn(0.0f, 1.0f)
+    val maxY = (1.0f - visibleSize.heightNorm).coerceIn(0.0f, 1.0f)
+    val safeX = if (rawX.isFinite()) rawX.coerceIn(0.0f, maxX) else 0.0f
+    val safeY = if (rawY.isFinite()) rawY.coerceIn(0.0f, maxY) else 0.0f
+    return NormalizedPoint(x = safeX, y = safeY, pressure = null)
+}
+
+private fun findTopmostClampedTextNoteAt(
+    annotations: List<PdfAnnotation>,
+    point: NormalizedPoint,
+    pageAspectRatio: Float
+): PdfAnnotation.TextNote? {
+    val textNotes = annotations.filterIsInstance<PdfAnnotation.TextNote>()
+    if (textNotes.isEmpty()) return null
+    val clampedById = textNotes.associateBy { it.id }
+    val clampedNotes = textNotes.map { note ->
+        val clampedPos = clampExistingTextNotePosition(
+            rawX = note.position.x,
+            rawY = note.position.y,
+            note = note,
+            pageAspectRatio = pageAspectRatio
+        )
+        if (clampedPos == note.position) note else note.copy(position = clampedPos)
+    }
+    val hit = AnnotationHitTester.findTopmostTextNoteAt(
+        annotations = clampedNotes,
+        point = point,
+        pageAspectRatio = pageAspectRatio
+    ) ?: return null
+    return clampedById[hit.id]
+}
+
+private fun sanitizePageAspectRatio(pageAspectRatio: Float): Float =
+    if (pageAspectRatio.isFinite() && pageAspectRatio > 0.0f) {
+        pageAspectRatio.coerceIn(0.2f, 5.0f)
+    } else {
+        0.75f
+    }
+
 private val ANNOTATION_RENDER_ORDER: Comparator<PdfAnnotation> =
     compareBy<PdfAnnotation>({ it.zOrder }, { it.createdAt })
 
 private const val MIN_NORM_POINT_DELTA: Float = 0.0005f
 private const val MIN_SHAPE_DRAG_PX: Float = 2.0f
 private const val TEXT_LINE_SPACING_MULTIPLIER: Float = 1.15f
+private const val NEW_TEXT_NOTE_MIN_WIDTH_FONT_MULTIPLIER: Float = 4.0f
+private const val NEW_TEXT_NOTE_MIN_HEIGHT_FONT_MULTIPLIER: Float = 2.25f
+private const val EXISTING_TEXT_NOTE_MIN_WIDTH_FONT_MULTIPLIER: Float = 2.5f
+private const val EXISTING_TEXT_NOTE_MIN_HEIGHT_FONT_MULTIPLIER: Float = 2.0f
+private const val MIN_TEXT_VISIBLE_WIDTH_NORM: Float = 0.08f
+private const val MIN_TEXT_VISIBLE_HEIGHT_NORM: Float = 0.04f
