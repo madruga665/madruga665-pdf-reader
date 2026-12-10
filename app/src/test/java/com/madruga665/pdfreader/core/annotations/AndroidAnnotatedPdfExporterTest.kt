@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -265,7 +266,7 @@ class AndroidAnnotatedPdfExporterTest {
     }
 
     @Test
-    fun `exportAnnotatedPdf handles cooperative cancellation cleaning staging and skipping SAF write`() = runTest {
+    fun `exportAnnotatedPdf propagates cooperative cancellation while cleaning staging and skipping SAF write`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val gateway = FakeSafFileGateway(safOutputDir)
 
@@ -279,9 +280,15 @@ class AndroidAnnotatedPdfExporterTest {
             ioDispatcher = dispatcher
         )
 
-        val result = exporter.exportAnnotatedPdf(validRequest())
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is CancellationException)
+        var thrown: CancellationException? = null
+        try {
+            exporter.exportAnnotatedPdf(validRequest())
+        } catch (e: CancellationException) {
+            thrown = e
+        }
+
+        assertNotNull(thrown)
+        assertEquals("Exportação cancelada pelo usuário", thrown?.message)
         assertEquals(0, gateway.writeCallCount)
         assertTrue(stagingDir.listFiles().orEmpty().isEmpty())
     }

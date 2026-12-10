@@ -150,7 +150,7 @@ class AndroidAnnotatedPdfExporter(
                 )
             )
         } catch (e: CancellationException) {
-            Result.failure(e)
+            throw e
         } catch (e: OutOfMemoryError) {
             Result.failure(IOException("Memória insuficiente para exportar o PDF anotado.", e))
         } catch (e: Exception) {

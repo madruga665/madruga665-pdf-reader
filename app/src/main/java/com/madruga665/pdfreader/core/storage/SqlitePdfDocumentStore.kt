@@ -13,18 +13,24 @@ import com.madruga665.pdfreader.core.model.SpeedPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 class SqlitePdfDocumentStore(
     private val database: SqliteAppDatabase,
     private val uuidGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val awaitReady: suspend () -> Unit = {}
+    private val awaitReady: suspend () -> Unit = {},
+    private val annotationChangeSignal: MutableStateFlow<Long>? = null
 ) : PdfDocumentStore {
 
     private val changeSignal = MutableStateFlow(0L)
 
     private fun notifyChanged() {
-        changeSignal.value = changeSignal.value + 1L
+        changeSignal.update { it + 1L }
+    }
+
+    private fun notifyAnnotationsChanged() {
+        annotationChangeSignal?.update { it + 1L }
     }
 
     override fun observeRecents(limit: Int): Flow<List<PdfDocumentRecord>> =
@@ -280,6 +286,7 @@ class SqlitePdfDocumentStore(
         val safePageCount = PdfDocumentRecord.sanitizePageCount(newPageCount)
         val safeNow = PdfDocumentRecord.sanitizeTimestamp(nowMillis)
 
+        var deletedConflictingDocument = false
         val result = runCatching {
             database.withConnection { conn ->
                 conn.inTransaction { tx ->
@@ -303,6 +310,7 @@ class SqlitePdfDocumentStore(
                             "DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS} WHERE id = ?",
                             arrayOf(conflicting.id)
                         )
+                        deletedConflictingDocument = true
                     }
 
                     val adjustedPage = DocumentRelinkPolicy.adjustPageIndexForNewPageCount(
@@ -359,6 +367,9 @@ class SqlitePdfDocumentStore(
         }
         if (result.isSuccess) {
             notifyChanged()
+            if (deletedConflictingDocument) {
+                notifyAnnotationsChanged()
+            }
         }
         return result
     }
@@ -367,7 +378,7 @@ class SqlitePdfDocumentStore(
         if (documentIdOrUri.isBlank()) return
         awaitReady()
         val now = System.currentTimeMillis()
-        database.withConnection { conn ->
+        val deletedDocument = database.withConnection { conn ->
             conn.inTransaction { tx ->
                 val record = querySingleDocument(
                     conn = tx,
@@ -378,13 +389,14 @@ class SqlitePdfDocumentStore(
                         LIMIT 1
                     """.trimIndent(),
                     args = arrayOf(documentIdOrUri, documentIdOrUri)
-                ) ?: return@inTransaction
+                ) ?: return@inTransaction false
 
                 if (deleteIfUnavailable && !record.isAvailable) {
                     tx.execSQL(
                         "DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS} WHERE id = ?",
                         arrayOf(record.id)
                     )
+                    true
                 } else {
                     tx.execSQL(
                         """
@@ -394,10 +406,14 @@ class SqlitePdfDocumentStore(
                         """.trimIndent(),
                         arrayOf(now, record.id)
                     )
+                    false
                 }
             }
         }
         notifyChanged()
+        if (deletedDocument) {
+            notifyAnnotationsChanged()
+        }
     }
 
     override suspend fun clearAllRecents() {
@@ -415,6 +431,7 @@ class SqlitePdfDocumentStore(
             }
         }
         notifyChanged()
+        notifyAnnotationsChanged()
     }
 
     // Intentionally bypasses awaitReady() so LegacyDataStoreMigrator can check migration state without deadlock.
@@ -600,6 +617,7 @@ class SqlitePdfDocumentStore(
             }
         }
         notifyChanged()
+        notifyAnnotationsChanged()
     }
 
     // --- ReadingSessionStore compatibility methods ---

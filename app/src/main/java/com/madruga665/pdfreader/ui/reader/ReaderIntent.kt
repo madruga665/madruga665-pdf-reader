@@ -56,6 +56,7 @@ sealed interface ReaderIntent {
     ) : ReaderIntent
 
     data object FinishEraseGesture : ReaderIntent
+    data object CancelEraseGesture : ReaderIntent
     data class OpenNewTextNoteEditor(val pageIndex: Int, val position: NormalizedPoint) : ReaderIntent
     data class OpenEditTextNoteEditor(val annotationId: String) : ReaderIntent
     data object DismissTextNoteEditor : ReaderIntent

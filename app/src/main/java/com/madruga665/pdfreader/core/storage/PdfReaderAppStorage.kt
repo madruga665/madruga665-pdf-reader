@@ -20,6 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -37,14 +38,18 @@ class PdfReaderAppStorage private constructor(
     private val migrationReady = CompletableDeferred<Unit>()
     private val safFileGateway: BackupFileGateway = AndroidSafBackupFileGateway(appContext)
 
+    private val annotationChangeSignal = MutableStateFlow(0L)
+
     val appDatabase: SqliteAppDatabase = SqliteAppDatabase.createAndroid(appContext)
     val documentStore: PdfDocumentStore = SqlitePdfDocumentStore(
         database = appDatabase,
-        awaitReady = { migrationReady.await() }
+        awaitReady = { migrationReady.await() },
+        annotationChangeSignal = annotationChangeSignal
     )
     val annotationRepository: AnnotationRepository = SqliteAnnotationRepository(
         database = appDatabase,
-        awaitReady = { migrationReady.await() }
+        awaitReady = { migrationReady.await() },
+        changeSignal = annotationChangeSignal
     )
     val annotatedPdfExporter: AnnotatedPdfExporter = AndroidAnnotatedPdfExporter(
         context = appContext,

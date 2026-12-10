@@ -11,16 +11,16 @@ import com.madruga665.pdfreader.core.database.SqliteCursor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 class SqliteAnnotationRepository(
     private val database: SqliteAppDatabase,
-    private val awaitReady: suspend () -> Unit = {}
+    private val awaitReady: suspend () -> Unit = {},
+    private val changeSignal: MutableStateFlow<Long> = MutableStateFlow(0L)
 ) : AnnotationRepository {
 
-    private val changeSignal = MutableStateFlow(0L)
-
     private fun notifyChanged() {
-        changeSignal.value = changeSignal.value + 1L
+        changeSignal.update { it + 1L }
     }
 
     override fun observeAnnotationsForDocument(documentId: String): Flow<Map<Int, List<PdfAnnotation>>> =

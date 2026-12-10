@@ -406,7 +406,7 @@ class HomeViewModel(
                     _sideEffects.send(
                         HomeSideEffect.ShowToast(
                             message = "Backup SQLite exportado: ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas",
+                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${s.annotationsCount} anotações",
                             isLong = true
                         )
                     )
@@ -493,7 +493,7 @@ class HomeViewModel(
                     _sideEffects.send(
                         HomeSideEffect.ShowToast(
                             message = "Backup SQLite restaurado ($modeLabel): ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas",
+                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${s.annotationsCount} anotações",
                             isLong = true
                         )
                     )
