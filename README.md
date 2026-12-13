@@ -16,6 +16,26 @@ Leitor de PDF nativo **100% offline** para Android (smartphones, dobráveis e ta
   <tbody>
     <tr>
       <td align="center">
+        <img src="docs/screenshots/home-light.png" alt="Tela Inicial no tema claro Neo-Brutalism exibindo pastas favoritas e documentos recentes" width="280" /><br />
+        <sub><strong>Tela Inicial — Tema Claro</strong><br />Pastas favoritas, documentos recentes com progresso de leitura e busca por nome.</sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/home-dark.png" alt="Tela Inicial no tema escuro Catppuccin Mocha exibindo pastas favoritas e documentos recentes" width="280" /><br />
+        <sub><strong>Tela Inicial — Tema Escuro</strong><br />Mesma organização responsiva com contraste adaptado ao tema Catppuccin Mocha.</sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="docs/screenshots/reader-light.png" alt="Leitor de PDF no tema claro Neo-Brutalism exibindo documento renderizado e painel de auto-scroll" width="280" /><br />
+        <sub><strong>Leitor de PDF — Tema Claro</strong><br />Renderização nítida de páginas, painel de auto-scroll (px/s) e botão de anotações.</sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/reader-dark.png" alt="Leitor de PDF no tema escuro Catppuccin Mocha exibindo documento renderizado e painel de auto-scroll" width="280" /><br />
+        <sub><strong>Leitor de PDF — Tema Escuro</strong><br />Controles flutuantes de rolagem automática e barra superior no modo escuro.</sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
         <img src="docs/screenshots/settings-light.png" alt="Tela de Configurações no tema claro Neo-Brutalism exibindo seleção de tema e acesso a Backup e Restauração" width="280" /><br />
         <sub><strong>Configurações — Tema Claro</strong><br />Seletor de tema (Seguir o sistema, Claro, Escuro) e seção Dados e Backup.</sub>
       </td>
