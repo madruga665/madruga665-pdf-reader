@@ -114,161 +114,6 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun exportBackup_success_emitsSummaryToastAndClearsLoading() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val summary = com.madruga665.pdfreader.core.backup.BackupSummary(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 120f,
-            sessionsCount = 4,
-            customSpeedsCount = 2,
-            recentsCount = 3,
-            favoriteFoldersCount = 1,
-            annotationsCount = 7
-        )
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/export.json"
-        coEvery { backupRepo.exportBackup("content://backup/export.json") } returns
-            Result.success(com.madruga665.pdfreader.core.backup.BackupExportResult(summary))
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.sideEffects.test {
-            vm.onIntent(HomeIntent.ExportBackupToUri(uri))
-            testDispatcher.scheduler.advanceUntilIdle()
-
-            val effect = awaitItem()
-            assertTrue(effect is HomeSideEffect.ShowToast)
-            val toast = effect as HomeSideEffect.ShowToast
-            assertTrue(toast.isLong)
-            val msg = toast.message
-            assertTrue(msg.contains("4"))
-            assertTrue(msg.contains("3"))
-            assertTrue(msg.contains("1"))
-            assertTrue(msg.contains("7 anotações"))
-            assertEquals(false, vm.viewState.value.isBackupInProgress)
-        }
-    }
-
-    @Test
-    fun inspectBackup_validFile_opensPreviewWithMergeDefaultAndConfirmRestores() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 120f
-        )
-        val summary = payload.toSummary()
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/in.json"
-
-        coEvery { backupRepo.previewBackup("content://backup/in.json") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, summary)
-        coEvery {
-            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.REPLACE)
-        } returns Result.success(
-            com.madruga665.pdfreader.core.backup.BackupRestoreResult(
-                mode = com.madruga665.pdfreader.core.backup.RestoreMode.REPLACE,
-                summary = summary
-            )
-        )
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(uri))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val preview = vm.viewState.value.pendingRestorePreview
-        assertTrue(preview != null)
-        assertEquals(com.madruga665.pdfreader.core.backup.RestoreMode.MERGE, preview!!.selectedMode)
-
-        vm.onIntent(HomeIntent.SelectRestoreMode(com.madruga665.pdfreader.core.backup.RestoreMode.REPLACE))
-        assertEquals(
-            com.madruga665.pdfreader.core.backup.RestoreMode.REPLACE,
-            vm.viewState.value.pendingRestorePreview?.selectedMode
-        )
-
-        vm.sideEffects.test {
-            vm.onIntent(HomeIntent.ConfirmRestore)
-            testDispatcher.scheduler.advanceUntilIdle()
-
-            coVerify(exactly = 1) {
-                backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.REPLACE)
-            }
-            assertNull(vm.viewState.value.pendingRestorePreview)
-            val effect = awaitItem()
-            assertTrue(effect is HomeSideEffect.ShowToast)
-            val toast = effect as HomeSideEffect.ShowToast
-            assertTrue(toast.message.contains("0 anotações"))
-        }
-    }
-
-    @Test
-    fun inspectBackup_invalidFile_setsErrorMessageAndDoesNotOpenPreview() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/invalid.db"
-
-        coEvery { backupRepo.previewBackup("content://backup/invalid.db") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Failure(
-                reason = com.madruga665.pdfreader.core.backup.BackupErrorReason.INVALID_SQLITE_FILE,
-                message = "Arquivo selecionado não é um banco de dados SQLite válido (.db)."
-            )
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(uri))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        assertNull(vm.viewState.value.pendingRestorePreview)
-        assertEquals(
-            "Arquivo selecionado não é um banco de dados SQLite válido (.db).",
-            vm.viewState.value.errorMessage
-        )
-    }
-
-    @Test
-    fun dismissRestorePreview_clearsPreviewWithoutCallingRestore() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>(relaxed = true)
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0"
-        )
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/in.json"
-        coEvery { backupRepo.previewBackup("content://backup/in.json") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, payload.toSummary())
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(uri))
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.viewState.value.pendingRestorePreview != null)
-
-        vm.onIntent(HomeIntent.DismissRestorePreview)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        assertNull(vm.viewState.value.pendingRestorePreview)
-        coVerify(exactly = 0) { backupRepo.restoreBackup(any(), any()) }
-    }
-
-    @Test
     fun selectFolder_permissionFailure_clearsActiveFolderAndSetsError() = runTest {
         val folder = FavoriteFolder(
             treeUri = "content://tree/revoked",
@@ -288,166 +133,55 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun exportBackup_failure_setsErrorMessageAndClearsProgress() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/fail.json"
-        coEvery { backupRepo.exportBackup("content://backup/fail.json") } returns
-            Result.failure(java.io.IOException("Storage full"))
+    fun repositoryUpdatesAndRefresh_immediatelyReflectRestoredRecentsAndFolders() = runTest {
+        val recentsFlow = kotlinx.coroutines.flow.MutableStateFlow<List<RecentDocument>>(emptyList())
+        val foldersFlow = kotlinx.coroutines.flow.MutableStateFlow<List<FavoriteFolder>>(emptyList())
+        val availabilityChecker = mockk<com.madruga665.pdfreader.core.documents.DocumentAvailabilityChecker>(relaxed = true)
+
+        coEvery { recentsRepository.getRecentDocuments() } returns recentsFlow
+        coEvery { favoriteFoldersRepository.getFavoriteFolders() } returns foldersFlow
+        coEvery { availabilityChecker.isReadable("content://pdf/restored.pdf") } returns false
 
         val vm = HomeViewModel(
             recentsRepository = recentsRepository,
             favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
+            availabilityChecker = availabilityChecker
         )
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(vm.viewState.value.isEmpty)
 
-        vm.onIntent(HomeIntent.ExportBackupToUri(uri))
+        // Simula restauração de backup disparada via Configurações atualizando o banco local
+        val restoredRecent = RecentDocument(
+            id = "restored-1",
+            uri = "content://pdf/restored.pdf",
+            fileName = "Restaurado.pdf",
+            pageCount = 12,
+            lastReadPageIndex = 3,
+            progressRatio = 0.25f,
+            isAvailable = true
+        )
+        val restoredFolder = FavoriteFolder(
+            treeUri = "content://tree/restored",
+            displayName = "Pasta Restaurada",
+            cachedFileCount = 4
+        )
+        recentsFlow.value = listOf(restoredRecent)
+        foldersFlow.value = listOf(restoredFolder)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(false, vm.viewState.value.isBackupInProgress)
-        assertTrue(vm.viewState.value.errorMessage?.contains("Storage full") == true)
-    }
+        assertFalse(vm.viewState.value.isEmpty)
+        assertEquals(listOf("restored-1"), vm.viewState.value.recentDocuments.map { it.id })
+        assertEquals(listOf("content://tree/restored"), vm.viewState.value.favoriteFolders.map { it.treeUri })
 
-    @Test
-    fun confirmRestore_mergeMode_emitsLongToastAndCallsMergeRestore() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 110f
-        )
-        val summary = payload.toSummary().copy(annotationsCount = 5)
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/merge.json"
+        // Simula retorno de Configurações para Home disparando HomeIntent.Refresh
+        vm.onIntent(HomeIntent.Refresh)
+        testDispatcher.scheduler.advanceUntilIdle()
 
-        coEvery { backupRepo.previewBackup("content://backup/merge.json") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, summary)
-        coEvery {
-            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
-        } returns Result.success(
-            com.madruga665.pdfreader.core.backup.BackupRestoreResult(
-                mode = com.madruga665.pdfreader.core.backup.RestoreMode.MERGE,
-                summary = summary
+        coVerify(atLeast = 1) {
+            recentsRepository.updateAvailabilityBatch(
+                match { it["content://pdf/restored.pdf"] == false }
             )
-        )
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(uri))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        vm.sideEffects.test {
-            vm.onIntent(HomeIntent.ConfirmRestore)
-            testDispatcher.scheduler.advanceUntilIdle()
-
-            coVerify(exactly = 1) {
-                backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
-            }
-            val effect = awaitItem()
-            assertTrue(effect is HomeSideEffect.ShowToast)
-            val toast = effect as HomeSideEffect.ShowToast
-            assertTrue(toast.isLong)
-            assertTrue(toast.message.contains("Mesclar"))
-            assertTrue(toast.message.contains("5 anotações"))
         }
-    }
-
-    @Test
-    fun backupToasts_useSingularLabelWhenExactlyOneAnnotation() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 120f
-        )
-        val summary = com.madruga665.pdfreader.core.backup.BackupSummary(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 120f,
-            sessionsCount = 2,
-            customSpeedsCount = 1,
-            recentsCount = 2,
-            favoriteFoldersCount = 1,
-            annotationsCount = 1
-        )
-        val exportUri = mockk<Uri>(relaxed = true)
-        every { exportUri.toString() } returns "content://backup/single_export.db"
-        val restoreUri = mockk<Uri>(relaxed = true)
-        every { restoreUri.toString() } returns "content://backup/single_restore.db"
-
-        coEvery { backupRepo.exportBackup("content://backup/single_export.db") } returns
-            Result.success(com.madruga665.pdfreader.core.backup.BackupExportResult(summary))
-        coEvery { backupRepo.previewBackup("content://backup/single_restore.db") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, summary)
-        coEvery {
-            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
-        } returns Result.success(
-            com.madruga665.pdfreader.core.backup.BackupRestoreResult(
-                mode = com.madruga665.pdfreader.core.backup.RestoreMode.MERGE,
-                summary = summary
-            )
-        )
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.sideEffects.test {
-            vm.onIntent(HomeIntent.ExportBackupToUri(exportUri))
-            testDispatcher.scheduler.advanceUntilIdle()
-
-            val exportToast = awaitItem() as HomeSideEffect.ShowToast
-            assertTrue(exportToast.message.contains("1 anotação"))
-            assertFalse(exportToast.message.contains("1 anotações"))
-
-            vm.onIntent(HomeIntent.InspectBackupUri(restoreUri))
-            testDispatcher.scheduler.advanceUntilIdle()
-            vm.onIntent(HomeIntent.ConfirmRestore)
-            testDispatcher.scheduler.advanceUntilIdle()
-
-            val restoreToast = awaitItem() as HomeSideEffect.ShowToast
-            assertTrue(restoreToast.message.contains("1 anotação"))
-            assertFalse(restoreToast.message.contains("1 anotações"))
-        }
-    }
-
-    @Test
-    fun confirmRestore_failure_setsErrorMessageAndClearsProgress() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0"
-        )
-        val uri = mockk<Uri>(relaxed = true)
-        every { uri.toString() } returns "content://backup/err.json"
-
-        coEvery { backupRepo.previewBackup("content://backup/err.json") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, payload.toSummary())
-        coEvery {
-            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
-        } returns Result.failure(IllegalStateException("DataStore write failed"))
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(uri))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        vm.onIntent(HomeIntent.ConfirmRestore)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        assertNull(vm.viewState.value.pendingRestorePreview)
-        assertEquals(false, vm.viewState.value.isBackupInProgress)
-        assertTrue(vm.viewState.value.errorMessage?.contains("DataStore write failed") == true)
     }
 
     @Test
@@ -736,64 +470,6 @@ class HomeViewModelTest {
             assertNull(vm.viewState.value.relinkConflict)
             val effect = awaitItem()
             assertTrue(effect is HomeSideEffect.NavigateToReader)
-        }
-    }
-
-    @Test
-    fun confirmRestore_revalidatesRestoredDocumentsAndSupportsRelinkPreservingCustomSpeed() = runTest {
-        val backupRepo = mockk<com.madruga665.pdfreader.core.backup.BackupRepository>()
-        val documentStore = mockk<com.madruga665.pdfreader.core.storage.PdfDocumentStore>(relaxed = true)
-        val availabilityChecker = mockk<com.madruga665.pdfreader.core.documents.DocumentAvailabilityChecker>(relaxed = true)
-
-        val restoredDoc = com.madruga665.pdfreader.core.model.PdfDocumentRecord.createSanitized(
-            id = "restored-uuid-1",
-            documentUri = "content://other_device/book.pdf",
-            fileName = "book.pdf",
-            pageCount = 15,
-            currentPageIndex = 6,
-            customDefaultSpeedPxPerSec = 175.0f,
-            isAvailable = true
-        )
-        val payload = com.madruga665.pdfreader.core.backup.BackupPayload(
-            exportedAt = 1764100000000L,
-            appVersion = "1.0.0",
-            globalDefaultSpeedPxPerSec = 120f,
-            documents = listOf(restoredDoc)
-        )
-        val backupUri = mockk<Uri>(relaxed = true)
-        every { backupUri.toString() } returns "content://backup/device_a.db"
-
-        coEvery { backupRepo.previewBackup("content://backup/device_a.db") } returns
-            com.madruga665.pdfreader.core.backup.BackupParseResult.Success(payload, payload.toSummary())
-        coEvery {
-            backupRepo.restoreBackup(payload, com.madruga665.pdfreader.core.backup.RestoreMode.MERGE)
-        } returns Result.success(
-            com.madruga665.pdfreader.core.backup.BackupRestoreResult(
-                mode = com.madruga665.pdfreader.core.backup.RestoreMode.MERGE,
-                summary = payload.toSummary()
-            )
-        )
-        coEvery { documentStore.getAllDocumentsSnapshot() } returns listOf(restoredDoc)
-        coEvery { availabilityChecker.isReadable("content://other_device/book.pdf") } returns false
-
-        val vm = HomeViewModel(
-            recentsRepository = recentsRepository,
-            favoriteFoldersRepository = favoriteFoldersRepository,
-            backupRepository = backupRepo,
-            documentStore = documentStore,
-            availabilityChecker = availabilityChecker
-        )
-
-        vm.onIntent(HomeIntent.InspectBackupUri(backupUri))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        vm.onIntent(HomeIntent.ConfirmRestore)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        coVerify(exactly = 1) {
-            documentStore.updateAvailabilityBatch(
-                match { it["content://other_device/book.pdf"] == false }
-            )
         }
     }
 

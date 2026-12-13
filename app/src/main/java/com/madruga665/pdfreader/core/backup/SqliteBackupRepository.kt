@@ -1,6 +1,5 @@
 package com.madruga665.pdfreader.core.backup
 
-import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
@@ -26,8 +25,10 @@ class SqliteBackupRepository(
         val now = clock()
         val stagingFile = File(stagingDirectory, "export-${UUID.randomUUID()}.db")
         return try {
-            documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION, appVersion)
-            documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT, now.toString())
+            documentStore.prepareBackupExportMetadata(
+                appVersion = appVersion,
+                exportedAtMillis = now
+            )
 
             val payload = captureLocalPayload(now)
 
@@ -90,7 +91,8 @@ class SqliteBackupRepository(
             documents = merged.documents,
             favoriteFolders = merged.favoriteFolders,
             nowMillis = now,
-            annotations = merged.annotations
+            annotations = merged.annotations,
+            themeMode = merged.themeMode
         )
         Result.success(
             BackupRestoreResult(
@@ -110,6 +112,7 @@ class SqliteBackupRepository(
         val documents = documentStore.getAllDocumentsSnapshot()
         val folders = documentStore.getFavoriteFoldersSnapshot()
         val annotations = documentStore.getAllAnnotationsSnapshot()
+        val themeMode = documentStore.getThemeModeSnapshot()
         return BackupPayload(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
             exportedAt = exportedAt,
@@ -117,7 +120,8 @@ class SqliteBackupRepository(
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
             favoriteFolders = folders,
-            annotations = annotations
+            annotations = annotations,
+            themeMode = themeMode
         )
     }
 

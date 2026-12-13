@@ -5,6 +5,7 @@ import com.madruga665.pdfreader.core.annotations.NormalizedPoint
 import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.annotations.ShapeKind
 import com.madruga665.pdfreader.core.annotations.StrokeKind
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import org.junit.Assert.assertEquals
@@ -501,6 +502,78 @@ class BackupMergerTest {
         )
 
         assertEquals(listOf(localAnn), merged.annotations)
+    }
+
+    @Test
+    fun replaceMode_adoptsIncomingThemeModeForAllNineCombinations() {
+        for (localTheme in AppThemeMode.entries) {
+            for (incomingTheme in AppThemeMode.entries) {
+                val local = BackupPayload(
+                    exportedAt = 1000L,
+                    appVersion = "1.0.0",
+                    themeMode = localTheme
+                )
+                val incoming = BackupPayload(
+                    exportedAt = 2000L,
+                    appVersion = "1.0.0",
+                    themeMode = incomingTheme
+                )
+
+                val result = BackupMerger.merge(local, incoming, RestoreMode.REPLACE)
+                assertEquals(
+                    "REPLACE failed for local=$localTheme, incoming=$incomingTheme",
+                    incomingTheme,
+                    result.themeMode
+                )
+                assertEquals(
+                    "REPLACE summary failed for local=$localTheme, incoming=$incomingTheme",
+                    incomingTheme,
+                    result.toSummary().themeMode
+                )
+            }
+        }
+    }
+
+    @Test
+    fun mergeMode_appliesDeterministicThemePolicyForAllNineCombinations() {
+        val expectedByPair = mapOf(
+            (AppThemeMode.SYSTEM to AppThemeMode.SYSTEM) to AppThemeMode.SYSTEM,
+            (AppThemeMode.SYSTEM to AppThemeMode.LIGHT) to AppThemeMode.LIGHT,
+            (AppThemeMode.SYSTEM to AppThemeMode.DARK) to AppThemeMode.DARK,
+            (AppThemeMode.LIGHT to AppThemeMode.SYSTEM) to AppThemeMode.LIGHT,
+            (AppThemeMode.LIGHT to AppThemeMode.LIGHT) to AppThemeMode.LIGHT,
+            (AppThemeMode.LIGHT to AppThemeMode.DARK) to AppThemeMode.LIGHT,
+            (AppThemeMode.DARK to AppThemeMode.SYSTEM) to AppThemeMode.DARK,
+            (AppThemeMode.DARK to AppThemeMode.LIGHT) to AppThemeMode.DARK,
+            (AppThemeMode.DARK to AppThemeMode.DARK) to AppThemeMode.DARK
+        )
+
+        assertEquals(9, expectedByPair.size)
+        for ((pair, expected) in expectedByPair) {
+            val (localTheme, incomingTheme) = pair
+            val local = BackupPayload(
+                exportedAt = 1000L,
+                appVersion = "1.0.0",
+                themeMode = localTheme
+            )
+            val incoming = BackupPayload(
+                exportedAt = 2000L,
+                appVersion = "1.0.0",
+                themeMode = incomingTheme
+            )
+
+            val merged = BackupMerger.merge(local, incoming, RestoreMode.MERGE)
+            assertEquals(
+                "MERGE failed for local=$localTheme, incoming=$incomingTheme",
+                expected,
+                merged.themeMode
+            )
+            assertEquals(
+                "MERGE summary failed for local=$localTheme, incoming=$incomingTheme",
+                expected,
+                merged.toSummary().themeMode
+            )
+        }
     }
 
     private fun sampleNote(

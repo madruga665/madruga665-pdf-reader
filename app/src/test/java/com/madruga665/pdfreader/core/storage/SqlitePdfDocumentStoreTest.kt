@@ -1,18 +1,22 @@
 package com.madruga665.pdfreader.core.storage
 
+import app.cash.turbine.test
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
 import com.madruga665.pdfreader.core.database.SqliteCursor
 import com.madruga665.pdfreader.core.database.SqliteDriver
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -403,6 +407,15 @@ class SqlitePdfDocumentStoreTest {
             compatStore.setGlobalDefaultSpeed(120.0f)
             compatStore.setGlobalDefaultSpeed(175.0f)
             assertEquals(175.0f, compatStore.getGlobalDefaultSpeed().first(), 0.001f)
+
+            compatStore.setThemeMode(AppThemeMode.DARK)
+            compatStore.setThemeMode(AppThemeMode.LIGHT)
+            assertEquals(AppThemeMode.LIGHT, compatStore.getThemeModeSnapshot())
+
+            compatStore.prepareBackupExportMetadata(appVersion = "2.0.0", exportedAtMillis = 123_456L)
+            assertEquals("2.0.0", compatStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION))
+            assertEquals("123456", compatStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT))
+            assertEquals(AppThemeMode.LIGHT, compatStore.getThemeModeSnapshot())
         }
 
         assertTrue(executedSql.isNotEmpty())
@@ -430,6 +443,217 @@ class SqlitePdfDocumentStoreTest {
         assertFalse(
             "SqlitePdfDocumentStore.kt must not contain ON CONFLICT for minSdk 26 compatibility",
             content.contains("ON CONFLICT", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `themeMode defaults to SYSTEM when theme_mode setting is absent`() = runTest {
+        assertNull(store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+    }
+
+    @Test
+    fun `setThemeMode persists LIGHT DARK and SYSTEM in app_settings and re-emits observeThemeMode`() = runTest {
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.SYSTEM, awaitItem())
+
+            store.setThemeMode(AppThemeMode.LIGHT)
+            assertEquals(AppThemeMode.LIGHT, awaitItem())
+            assertEquals("light", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.LIGHT, store.getThemeModeSnapshot())
+
+            store.setThemeMode(AppThemeMode.DARK)
+            assertEquals(AppThemeMode.DARK, awaitItem())
+            assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+
+            store.setThemeMode(AppThemeMode.SYSTEM)
+            assertEquals(AppThemeMode.SYSTEM, awaitItem())
+            assertEquals("system", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `themeMode falls back safely to SYSTEM for blank or corrupted app_settings values`() = runTest {
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "   ")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "sepia-invalid")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "  DARK  ")
+        assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.DARK, store.observeThemeMode().first())
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot updates themeMode atomically and re-emits observeThemeMode`() = runTest {
+        store.setThemeMode(AppThemeMode.LIGHT)
+
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.LIGHT, awaitItem())
+
+            store.replaceDatabaseSnapshot(
+                globalDefaultSpeedPxPerSec = 120.0f,
+                documents = emptyList(),
+                favoriteFolders = emptyList(),
+                nowMillis = 5000L,
+                themeMode = AppThemeMode.DARK
+            )
+
+            assertEquals(AppThemeMode.DARK, awaitItem())
+            assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot preserves existing themeMode when themeMode parameter is null`() = runTest {
+        store.setThemeMode(AppThemeMode.DARK)
+
+        store.replaceDatabaseSnapshot(
+            globalDefaultSpeedPxPerSec = 135.0f,
+            documents = emptyList(),
+            favoriteFolders = emptyList(),
+            nowMillis = 6000L
+        )
+
+        assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+        assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        assertEquals(AppThemeMode.DARK, store.observeThemeMode().first())
+    }
+
+    @Test
+    fun `getThemeModeSnapshot and observeThemeMode bypass awaitReady without blocking on legacy migration`() = runTest {
+        val dbFile = tempFolder.newFile("theme_bypass_gate.db")
+        // Pre-populate persisted theme_mode on disk before reopening with a blocked awaitReady gate.
+        SqliteAppDatabase(JdbcSqliteDriver(dbFile)).use { seedDb ->
+            SqlitePdfDocumentStore(seedDb).setThemeMode(AppThemeMode.DARK)
+        }
+
+        val gate = CompletableDeferred<Unit>()
+        val awaitReadyCalls = AtomicInteger(0)
+        SqliteAppDatabase(JdbcSqliteDriver(dbFile)).use { gatedDb ->
+            val gatedStore = SqlitePdfDocumentStore(
+                database = gatedDb,
+                awaitReady = {
+                    awaitReadyCalls.incrementAndGet()
+                    gate.await()
+                }
+            )
+
+            // Both snapshot and flow observation must return the persisted theme immediately without awaiting migration.
+            assertEquals(AppThemeMode.DARK, gatedStore.getThemeModeSnapshot())
+            assertEquals(AppThemeMode.DARK, gatedStore.observeThemeMode().first())
+            assertEquals(0, awaitReadyCalls.get())
+
+            // Non-theme queries must still respect the migration gate.
+            val docsDeferred = async { gatedStore.getAllDocumentsSnapshot() }
+            kotlinx.coroutines.yield()
+            assertFalse(docsDeferred.isCompleted)
+            assertEquals(1, awaitReadyCalls.get())
+
+            gate.complete(Unit)
+            assertTrue(docsDeferred.await().isEmpty())
+        }
+    }
+
+    @Test
+    fun `getThemeModeSnapshot and observeThemeMode fall back safely to SYSTEM without awaitReady when absent or corrupted`() = runTest {
+        val absentFile = tempFolder.newFile("theme_bypass_absent.db")
+        val corruptedFile = tempFolder.newFile("theme_bypass_corrupted.db")
+        SqliteAppDatabase(JdbcSqliteDriver(corruptedFile)).use { seedDb ->
+            SqlitePdfDocumentStore(seedDb).setAppSetting(
+                PdfReaderDatabaseSchema.SETTING_THEME_MODE,
+                "invalid-theme-value"
+            )
+        }
+
+        val neverCompletedGate = CompletableDeferred<Unit>()
+        val awaitReadyCalls = AtomicInteger(0)
+
+        SqliteAppDatabase(JdbcSqliteDriver(absentFile)).use { absentDb ->
+            val absentStore = SqlitePdfDocumentStore(
+                database = absentDb,
+                awaitReady = {
+                    awaitReadyCalls.incrementAndGet()
+                    neverCompletedGate.await()
+                }
+            )
+            assertEquals(AppThemeMode.SYSTEM, absentStore.getThemeModeSnapshot())
+            assertEquals(AppThemeMode.SYSTEM, absentStore.observeThemeMode().first())
+        }
+
+        SqliteAppDatabase(JdbcSqliteDriver(corruptedFile)).use { corruptedDb ->
+            val corruptedStore = SqlitePdfDocumentStore(
+                database = corruptedDb,
+                awaitReady = {
+                    awaitReadyCalls.incrementAndGet()
+                    neverCompletedGate.await()
+                }
+            )
+            assertEquals(AppThemeMode.SYSTEM, corruptedStore.getThemeModeSnapshot())
+            assertEquals(AppThemeMode.SYSTEM, corruptedStore.observeThemeMode().first())
+        }
+
+        assertEquals(0, awaitReadyCalls.get())
+    }
+
+    @Test
+    fun `prepareBackupExportMetadata writes export metadata atomically with single notification and preserves valid theme_mode`() = runTest {
+        val executedSql = mutableListOf<String>()
+        val dbFile = tempFolder.newFile("export_meta_atomic.db")
+        val recordingDriver = SqlRecordingDriver(JdbcSqliteDriver(dbFile), executedSql)
+
+        SqliteAppDatabase(recordingDriver).use { db ->
+            val atomicStore = SqlitePdfDocumentStore(db)
+
+            // 1) Absent theme_mode -> writes "system" alongside app_version and last_backup_exported_at with 1 notification
+            atomicStore.observeAllDocuments().test {
+                awaitItem()
+                atomicStore.prepareBackupExportMetadata(appVersion = "1.2.3", exportedAtMillis = 10_000L)
+                awaitItem()
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals("1.2.3", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION))
+            assertEquals("10000", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT))
+            assertEquals("system", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+
+            // 2) Valid canonical theme_mode -> preserved without rewriting theme_mode
+            atomicStore.setThemeMode(AppThemeMode.DARK)
+            executedSql.clear()
+            atomicStore.prepareBackupExportMetadata(appVersion = "1.2.4", exportedAtMillis = 20_000L)
+            assertEquals("1.2.4", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION))
+            assertEquals("20000", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT))
+            assertEquals("dark", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            val themeUpsertsForValidCanonical = executedSql.count { sql ->
+                sql.contains("INSERT OR REPLACE", ignoreCase = true) &&
+                    sql.contains(PdfReaderDatabaseSchema.TABLE_APP_SETTINGS, ignoreCase = true)
+            }
+            // Only app_version and last_backup_exported_at were written (2 upserts, not 3)
+            assertEquals(2, themeUpsertsForValidCanonical)
+
+            // 3) Corrupted theme_mode -> repaired to "system"
+            atomicStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "corrupted_mode")
+            atomicStore.prepareBackupExportMetadata(appVersion = "1.2.5", exportedAtMillis = 30_000L)
+            assertEquals("system", atomicStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        }
+
+        assertTrue(
+            "Found SQLite 3.24+ ON CONFLICT syntax incompatible with API 26-29",
+            executedSql.none { it.contains("ON CONFLICT", ignoreCase = true) }
         )
     }
 

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,11 +25,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -47,7 +45,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.madruga665.pdfreader.ui.components.BackupActionsDialog
 import com.madruga665.pdfreader.ui.components.FavoriteFolderCard
 import com.madruga665.pdfreader.ui.components.FolderContentsDialog
 import com.madruga665.pdfreader.ui.components.HomeEmptyState
@@ -59,7 +56,6 @@ import com.madruga665.pdfreader.ui.components.NeobrutalistIconButton
 import com.madruga665.pdfreader.ui.components.NeobrutalistSearchField
 import com.madruga665.pdfreader.ui.components.NeobrutalistSnackbarHost
 import com.madruga665.pdfreader.ui.components.RecentDocumentCard
-import com.madruga665.pdfreader.ui.components.RestorePreviewDialog
 import com.madruga665.pdfreader.ui.theme.NeobrutalismMetrics
 import com.madruga665.pdfreader.ui.theme.NeobrutalismTheme
 import com.madruga665.pdfreader.ui.theme.neobrutalistGridBackground
@@ -72,8 +68,7 @@ fun HomeScreen(
     windowWidthSizeClass: WindowWidthSizeClass,
     onOpenDocumentLauncher: () -> Unit,
     onPinFolderLauncher: () -> Unit,
-    onExportBackupLauncher: () -> Unit = {},
-    onImportBackupLauncher: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = NeobrutalismTheme.colors
@@ -119,13 +114,14 @@ fun HomeScreen(
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
                             NeobrutalistIconButton(
-                                onClick = { onIntent(HomeIntent.OpenBackupDialog) },
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("home_settings_button"),
                                 containerColor = colors.surface,
                                 contentColor = colors.onSurface
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.SettingsBackupRestore,
-                                    contentDescription = "Backup e Restauração",
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Configurações",
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -232,26 +228,6 @@ fun HomeScreen(
                 )
             }
 
-            if (viewState.isBackupInProgress) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                ) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp),
-                        color = colors.accentPurple,
-                        trackColor = colors.progressTrack
-                    )
-                    HorizontalDivider(
-                        thickness = NeobrutalismMetrics.BorderWidthCompact,
-                        color = colors.border
-                    )
-                }
-            }
-
             // Dialog for showing PDFs within active pinned folder
             viewState.activeFolder?.let { folder ->
                 FolderContentsDialog(
@@ -277,37 +253,6 @@ fun HomeScreen(
                     },
                     onCloseSearch = {
                         onIntent(HomeIntent.CloseFolderSearch)
-                    }
-                )
-            }
-
-            if (viewState.isBackupDialogVisible) {
-                BackupActionsDialog(
-                    onExportClick = {
-                        onIntent(HomeIntent.DismissBackupDialog)
-                        onExportBackupLauncher()
-                    },
-                    onImportClick = {
-                        onIntent(HomeIntent.DismissBackupDialog)
-                        onImportBackupLauncher()
-                    },
-                    onDismiss = {
-                        onIntent(HomeIntent.DismissBackupDialog)
-                    }
-                )
-            }
-
-            viewState.pendingRestorePreview?.let { preview ->
-                RestorePreviewDialog(
-                    preview = preview,
-                    onModeSelected = { mode ->
-                        onIntent(HomeIntent.SelectRestoreMode(mode))
-                    },
-                    onConfirm = {
-                        onIntent(HomeIntent.ConfirmRestore)
-                    },
-                    onDismiss = {
-                        onIntent(HomeIntent.DismissRestorePreview)
                     }
                 )
             }

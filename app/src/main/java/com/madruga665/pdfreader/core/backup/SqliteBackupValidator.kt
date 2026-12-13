@@ -4,6 +4,7 @@ import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
@@ -126,6 +127,9 @@ class SqliteBackupValidator(
             ?.toLongOrNull()
             ?.takeIf { it > 0L }
             ?: System.currentTimeMillis()
+        val themeMode = AppThemeMode.fromStorageValue(
+            settings[PdfReaderDatabaseSchema.SETTING_THEME_MODE]
+        )
 
         val documents = readDocuments(conn)
         val folders = readFavoriteFolders(conn)
@@ -142,7 +146,8 @@ class SqliteBackupValidator(
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
             favoriteFolders = folders,
-            annotations = annotations
+            annotations = annotations,
+            themeMode = themeMode
         )
         return BackupParseResult.Success(payload = payload, summary = payload.toSummary())
     }

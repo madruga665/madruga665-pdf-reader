@@ -682,13 +682,56 @@ class HomeScreenTest {
         )
     }
 
+    // Spec 012 - CA-01 / RN-05 / RF-01 / RF-06: TopAppBar without Backup, with Settings, Pin folder & Open PDF
+    @Test
+    fun topAppBar_showsSettingsButtonWithoutBackupAndPreservesPinAndOpenActions() {
+        var settingsClicks = 0
+        var pinFolderClicks = 0
+        var openPdfClicks = 0
+
+        setHomeContent(
+            viewState = HomeViewState(),
+            windowWidthSizeClass = WindowWidthSizeClass.Compact,
+            viewportWidth = 412.dp,
+            viewportHeight = 915.dp,
+            onOpenDocumentLauncher = { openPdfClicks++ },
+            onPinFolderLauncher = { pinFolderClicks++ },
+            onOpenSettings = { settingsClicks++ }
+        )
+
+        composeTestRule.onNodeWithContentDescription("Backup e Restauração").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("home_settings_button")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, settingsClicks)
+
+        composeTestRule.onNodeWithContentDescription("Configurações")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(2, settingsClicks)
+
+        composeTestRule.onNodeWithContentDescription("Pin folder")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, pinFolderClicks)
+
+        composeTestRule.onNodeWithContentDescription("Open PDF")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, openPdfClicks)
+    }
+
     private fun setHomeContent(
         viewState: HomeViewState,
         windowWidthSizeClass: WindowWidthSizeClass,
         viewportWidth: Dp,
         viewportHeight: Dp,
         darkTheme: Boolean = false,
-        onIntent: (HomeIntent) -> Unit = {}
+        onIntent: (HomeIntent) -> Unit = {},
+        onOpenDocumentLauncher: () -> Unit = {},
+        onPinFolderLauncher: () -> Unit = {},
+        onOpenSettings: () -> Unit = {}
     ) {
         composeTestRule.setContent {
             DeviceConfigurationOverride(
@@ -699,8 +742,9 @@ class HomeScreenTest {
                         viewState = viewState,
                         onIntent = onIntent,
                         windowWidthSizeClass = windowWidthSizeClass,
-                        onOpenDocumentLauncher = {},
-                        onPinFolderLauncher = {}
+                        onOpenDocumentLauncher = onOpenDocumentLauncher,
+                        onPinFolderLauncher = onPinFolderLauncher,
+                        onOpenSettings = onOpenSettings
                     )
                 }
             }

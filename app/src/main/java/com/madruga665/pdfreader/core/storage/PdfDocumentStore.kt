@@ -1,9 +1,11 @@
 package com.madruga665.pdfreader.core.storage
 
 import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 interface PdfDocumentStore : ReadingSessionStore {
     fun observeRecents(limit: Int = DEFAULT_RECENTS_LIMIT): Flow<List<PdfDocumentRecord>>
@@ -47,6 +49,11 @@ interface PdfDocumentStore : ReadingSessionStore {
     suspend fun isDataStoreMigrationCompleted(): Boolean
     suspend fun getAppSetting(key: String): String?
     suspend fun setAppSetting(key: String, value: String)
+    suspend fun prepareBackupExportMetadata(appVersion: String, exportedAtMillis: Long) {}
+
+    fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.DEFAULT)
+    suspend fun getThemeModeSnapshot(): AppThemeMode = AppThemeMode.DEFAULT
+    suspend fun setThemeMode(mode: AppThemeMode) {}
 
     suspend fun getFavoriteFoldersSnapshot(): List<FavoriteFolder>
     fun observeFavoriteFolders(): Flow<List<FavoriteFolder>>
@@ -67,7 +74,8 @@ interface PdfDocumentStore : ReadingSessionStore {
         documents: List<PdfDocumentRecord>,
         favoriteFolders: List<FavoriteFolder>,
         nowMillis: Long = System.currentTimeMillis(),
-        annotations: List<PdfAnnotation> = emptyList()
+        annotations: List<PdfAnnotation> = emptyList(),
+        themeMode: AppThemeMode? = null
     )
 
     companion object {

@@ -1,5 +1,6 @@
 package com.madruga665.pdfreader.core.backup
 
+import app.cash.turbine.test
 import com.madruga665.pdfreader.core.annotations.AnnotationPalette
 import com.madruga665.pdfreader.core.annotations.NormalizedPoint
 import com.madruga665.pdfreader.core.annotations.PdfAnnotation
@@ -8,6 +9,9 @@ import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
+import com.madruga665.pdfreader.core.database.SqliteConnection
+import com.madruga665.pdfreader.core.database.SqliteDriver
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
@@ -401,6 +405,272 @@ class SqliteBackupRepositoryTest {
             restoreThrown = e
         }
         assertEquals("restore cancelled", restoreThrown?.message)
+    }
+
+    @Test
+    fun `exportBackup explicitly writes theme_mode even on clean install before manual theme change`() = runTest {
+        val exportResult = repository.exportBackup("content://saf/clean_theme_backup.db").getOrThrow()
+        assertEquals(AppThemeMode.SYSTEM, exportResult.summary.themeMode)
+
+        val exportedFile = exportedFiles["content://saf/clean_theme_backup.db"]!!
+        JdbcSqliteDriver(exportedFile, initializeSchema = false).use { driver ->
+            val rawTheme = driver.withConnection(readOnly = true) { conn ->
+                conn.rawQuery(
+                    "SELECT value FROM ${PdfReaderDatabaseSchema.TABLE_APP_SETTINGS} WHERE key = ? LIMIT 1",
+                    arrayOf(PdfReaderDatabaseSchema.SETTING_THEME_MODE)
+                ).use { cursor ->
+                    if (cursor.moveToNext()) cursor.getString(0) else null
+                }
+            }
+            assertEquals("system", rawTheme)
+        }
+
+        val preview = repository.previewBackup("content://saf/clean_theme_backup.db")
+        assertTrue(preview is BackupParseResult.Success)
+        assertEquals(AppThemeMode.SYSTEM, (preview as BackupParseResult.Success).summary.themeMode)
+    }
+
+    @Test
+    fun `export preview and restore REPLACE round-trip updates app_settings theme_mode and re-emits observeThemeMode`() = runTest {
+        store.setThemeMode(AppThemeMode.DARK)
+
+        val exportResult = repository.exportBackup("content://saf/dark_theme_backup.db").getOrThrow()
+        assertEquals(AppThemeMode.DARK, exportResult.summary.themeMode)
+
+        store.setThemeMode(AppThemeMode.LIGHT)
+        assertEquals(AppThemeMode.LIGHT, store.getThemeModeSnapshot())
+
+        val preview = repository.previewBackup("content://saf/dark_theme_backup.db")
+        assertTrue(preview is BackupParseResult.Success)
+        val parsed = preview as BackupParseResult.Success
+        assertEquals(AppThemeMode.DARK, parsed.payload.themeMode)
+        assertEquals(AppThemeMode.DARK, parsed.summary.themeMode)
+
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.LIGHT, awaitItem())
+
+            val restoreResult = repository.restoreBackup(parsed.payload, RestoreMode.REPLACE).getOrThrow()
+            assertEquals(AppThemeMode.DARK, restoreResult.summary.themeMode)
+            assertEquals(AppThemeMode.DARK, awaitItem())
+
+            assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+            assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `restore MERGE adopts incoming custom theme only when local is SYSTEM and preserves local custom theme`() = runTest {
+        store.setThemeMode(AppThemeMode.DARK)
+        repository.exportBackup("content://saf/dark_for_merge.db").getOrThrow()
+        val parsed = repository.previewBackup("content://saf/dark_for_merge.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.DARK, parsed.payload.themeMode)
+
+        // Case 1: Local device in SYSTEM adopts incoming DARK and re-emits observeThemeMode
+        val deviceSystemFile = tempFolder.newFile("device_system.db")
+        SqliteAppDatabase(JdbcSqliteDriver(deviceSystemFile)).use { dbSystem ->
+            val storeSystem = SqlitePdfDocumentStore(dbSystem)
+            val repoSystem = SqliteBackupRepository(
+                database = dbSystem,
+                documentStore = storeSystem,
+                validator = SqliteBackupValidator(dbSystem),
+                fileGateway = gateway,
+                stagingDirectory = stagingDir,
+                appVersion = "1.0.0"
+            )
+
+            storeSystem.observeThemeMode().test {
+                assertEquals(AppThemeMode.SYSTEM, awaitItem())
+
+                val mergeResult = repoSystem.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+                assertEquals(AppThemeMode.DARK, mergeResult.summary.themeMode)
+                assertEquals(AppThemeMode.DARK, awaitItem())
+                assertEquals("dark", storeSystem.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+        // Case 2: Local device in LIGHT preserves LIGHT when merging DARK backup
+        val deviceLightFile = tempFolder.newFile("device_light.db")
+        SqliteAppDatabase(JdbcSqliteDriver(deviceLightFile)).use { dbLight ->
+            val storeLight = SqlitePdfDocumentStore(dbLight)
+            storeLight.setThemeMode(AppThemeMode.LIGHT)
+            val repoLight = SqliteBackupRepository(
+                database = dbLight,
+                documentStore = storeLight,
+                validator = SqliteBackupValidator(dbLight),
+                fileGateway = gateway,
+                stagingDirectory = stagingDir,
+                appVersion = "1.0.0"
+            )
+
+            val mergeResult = repoLight.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+            assertEquals(AppThemeMode.LIGHT, mergeResult.summary.themeMode)
+            assertEquals(AppThemeMode.LIGHT, storeLight.getThemeModeSnapshot())
+            assertEquals("light", storeLight.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        }
+    }
+
+    @Test
+    fun `preview and restore legacy v1 backup without theme_mode works in MERGE and REPLACE modes`() = runTest {
+        val legacyV1File = tempFolder.newFile("legacy_v1_no_theme_repo.db")
+        JdbcSqliteDriver(legacyV1File, initializeSchema = false).use { driver ->
+            driver.withConnection { conn ->
+                PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                conn.execSQL("PRAGMA user_version = 1")
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('v1-legacy-id', 'content://pdf/legacy.pdf', 'legacy.pdf', 10, 1, 0.1, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+                    """.trimIndent()
+                )
+            }
+        }
+        exportedFiles["content://saf/legacy_v1.db"] = legacyV1File
+
+        val preview = repository.previewBackup("content://saf/legacy_v1.db")
+        assertTrue(preview is BackupParseResult.Success)
+        val parsed = preview as BackupParseResult.Success
+        assertEquals(AppThemeMode.SYSTEM, parsed.payload.themeMode)
+        assertEquals(AppThemeMode.SYSTEM, parsed.summary.themeMode)
+
+        // Local theme DARK is preserved on MERGE with legacy backup without theme_mode
+        store.setThemeMode(AppThemeMode.DARK)
+        val mergeResult = repository.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+        assertEquals(AppThemeMode.DARK, mergeResult.summary.themeMode)
+        assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+
+        // REPLACE with legacy backup without theme_mode switches local theme to SYSTEM and re-emits
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.DARK, awaitItem())
+
+            val replaceResult = repository.restoreBackup(parsed.payload, RestoreMode.REPLACE).getOrThrow()
+            assertEquals(AppThemeMode.SYSTEM, replaceResult.summary.themeMode)
+            assertEquals(AppThemeMode.SYSTEM, awaitItem())
+            assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+            assertEquals("system", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `exportBackup preserves concurrently written theme_mode without regressing to stale snapshot`() = runTest {
+        val dbFile = tempFolder.newFile("concurrent_theme_export.db")
+        var armed = false
+        var hookFired = false
+        lateinit var concurrentStore: SqlitePdfDocumentStore
+
+        val hookedDriver = HookedSqliteDriver(
+            delegate = JdbcSqliteDriver(dbFile),
+            afterWithConnection = {
+                if (armed && !hookFired) {
+                    hookFired = true
+                    // Simulates the user switching theme concurrently right after exportBackup's first DB lock release.
+                    concurrentStore.setThemeMode(AppThemeMode.DARK)
+                }
+            }
+        )
+
+        SqliteAppDatabase(hookedDriver).use { concurrentDb ->
+            concurrentStore = SqlitePdfDocumentStore(concurrentDb)
+            concurrentStore.setThemeMode(AppThemeMode.LIGHT)
+
+            val concurrentRepo = SqliteBackupRepository(
+                database = concurrentDb,
+                documentStore = concurrentStore,
+                validator = SqliteBackupValidator(concurrentDb),
+                fileGateway = gateway,
+                stagingDirectory = stagingDir,
+                appVersion = "1.0.0",
+                clock = { 1_765_000_000_000L }
+            )
+
+            armed = true
+            val exportResult = concurrentRepo.exportBackup("content://saf/concurrent_theme.db").getOrThrow()
+
+            assertTrue("Expected concurrent theme change hook to trigger during exportBackup", hookFired)
+            // Concurrent DARK theme must NEVER be overwritten by the stale LIGHT snapshot.
+            assertEquals(AppThemeMode.DARK, concurrentStore.getThemeModeSnapshot())
+            assertEquals("dark", concurrentStore.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.DARK, exportResult.summary.themeMode)
+
+            val preview = concurrentRepo.previewBackup("content://saf/concurrent_theme.db")
+            assertTrue(preview is BackupParseResult.Success)
+            assertEquals(AppThemeMode.DARK, (preview as BackupParseResult.Success).summary.themeMode)
+        }
+    }
+
+    @Test
+    fun `exportBackup fires single coherent notification and exports absent default corrupted and custom theme_mode`() = runTest {
+        // Case 1: Absent theme_mode -> writes "system" and fires a single store notification
+        store.observeAllDocuments().test {
+            awaitItem() // initial emission
+            val absentExport = repository.exportBackup("content://saf/theme_absent.db").getOrThrow()
+            assertEquals(AppThemeMode.SYSTEM, absentExport.summary.themeMode)
+            awaitItem() // single coherent notification from atomic export metadata preparation
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals("system", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        val absentPreview = repository.previewBackup("content://saf/theme_absent.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.SYSTEM, absentPreview.summary.themeMode)
+
+        // Case 2: Explicit default SYSTEM -> preserved and exported as SYSTEM
+        store.setThemeMode(AppThemeMode.SYSTEM)
+        val systemExport = repository.exportBackup("content://saf/theme_system.db").getOrThrow()
+        assertEquals(AppThemeMode.SYSTEM, systemExport.summary.themeMode)
+        val systemPreview = repository.previewBackup("content://saf/theme_system.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.SYSTEM, systemPreview.summary.themeMode)
+
+        // Case 3: Corrupted theme_mode -> repaired to "system" atomically and exported as SYSTEM
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "invalid-corrupted-mode")
+        val repairedExport = repository.exportBackup("content://saf/theme_corrupted.db").getOrThrow()
+        assertEquals(AppThemeMode.SYSTEM, repairedExport.summary.themeMode)
+        assertEquals("system", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        val repairedPreview = repository.previewBackup("content://saf/theme_corrupted.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.SYSTEM, repairedPreview.summary.themeMode)
+
+        // Case 4: Custom DARK and LIGHT -> preserved and exported accurately
+        store.setThemeMode(AppThemeMode.DARK)
+        val darkExport = repository.exportBackup("content://saf/theme_dark.db").getOrThrow()
+        assertEquals(AppThemeMode.DARK, darkExport.summary.themeMode)
+        assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        val darkPreview = repository.previewBackup("content://saf/theme_dark.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.DARK, darkPreview.summary.themeMode)
+
+        store.setThemeMode(AppThemeMode.LIGHT)
+        val lightExport = repository.exportBackup("content://saf/theme_light.db").getOrThrow()
+        assertEquals(AppThemeMode.LIGHT, lightExport.summary.themeMode)
+        assertEquals("light", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        val lightPreview = repository.previewBackup("content://saf/theme_light.db") as BackupParseResult.Success
+        assertEquals(AppThemeMode.LIGHT, lightPreview.summary.themeMode)
+    }
+
+    private class HookedSqliteDriver(
+        private val delegate: SqliteDriver,
+        private val afterWithConnection: suspend () -> Unit
+    ) : SqliteDriver {
+        override suspend fun <T> withConnection(readOnly: Boolean, block: (SqliteConnection) -> T): T {
+            val result = delegate.withConnection(readOnly, block)
+            afterWithConnection()
+            return result
+        }
+
+        override suspend fun exportDatabaseFileTo(destinationFile: File): Result<Unit> =
+            delegate.exportDatabaseFileTo(destinationFile)
+
+        override suspend fun <T> withReadOnlyExternalDatabase(
+            sourceFile: File,
+            block: (SqliteConnection) -> T
+        ): Result<T> = delegate.withReadOnlyExternalDatabase(sourceFile, block)
+
+        override fun close() = delegate.close()
     }
 
     private class FakeBackupFileGateway(
