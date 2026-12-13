@@ -34,6 +34,10 @@ import com.madruga665.pdfreader.ui.navigation.AppScreen
 import com.madruga665.pdfreader.ui.reader.ReaderIntent
 import com.madruga665.pdfreader.ui.reader.ReaderSideEffect
 import com.madruga665.pdfreader.ui.reader.ReaderViewModel
+import com.madruga665.pdfreader.ui.settings.SettingsIntent
+import com.madruga665.pdfreader.ui.settings.SettingsScreen
+import com.madruga665.pdfreader.ui.settings.SettingsSideEffect
+import com.madruga665.pdfreader.ui.settings.SettingsViewModel
 import com.madruga665.pdfreader.ui.theme.PdfReaderTheme
 
 class MainActivity : ComponentActivity() {
@@ -65,6 +69,19 @@ class MainActivity : ComponentActivity() {
                 return HomeViewModel(
                     recentsRepository = appStorage.recentsRepository,
                     favoriteFoldersRepository = appStorage.favoriteFoldersRepository,
+                    documentStore = appStorage.documentStore,
+                    availabilityChecker = appStorage.availabilityChecker
+                ) as T
+            }
+        }
+    }
+
+    private val settingsViewModel: SettingsViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return SettingsViewModel(
+                    themePreferencesRepository = appStorage.themePreferencesRepository,
                     backupRepository = appStorage.backupRepository,
                     documentStore = appStorage.documentStore,
                     availabilityChecker = appStorage.availabilityChecker
@@ -122,7 +139,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
         uri?.let {
-            homeViewModel.onIntent(HomeIntent.ExportBackupToUri(it))
+            settingsViewModel.onIntent(SettingsIntent.ExportBackupToUri(it))
         }
     }
 
@@ -130,7 +147,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let {
-            homeViewModel.onIntent(HomeIntent.InspectBackupUri(it))
+            settingsViewModel.onIntent(SettingsIntent.InspectBackupUri(it))
         }
     }
 
@@ -151,12 +168,15 @@ class MainActivity : ComponentActivity() {
             ?.getString(KEY_PENDING_RELINK_DOC_ID)
             ?.takeIf { it.isNotBlank() }
 
+        val restoredScreen = savedInstanceState?.getString(KEY_ACTIVE_SCREEN)
         val restoredReaderUri = savedInstanceState
             ?.getString(KEY_ACTIVE_READER_URI)
             ?.takeIf { it.isNotBlank() }
             ?.let(Uri::parse)
 
-        if (restoredReaderUri != null) {
+        if (restoredScreen == SCREEN_SETTINGS) {
+            currentScreenState.value = AppScreen.Settings
+        } else if (restoredReaderUri != null) {
             currentScreenState.value = AppScreen.Reader(restoredReaderUri)
             val readerState = readerViewModel.viewState.value
             if (readerState.document == null && !readerState.isLoading && readerState.error is ReaderErrorState.None) {
@@ -173,6 +193,7 @@ class MainActivity : ComponentActivity() {
             val windowSizeClass = calculateWindowSizeClass(this)
             var currentScreen by remember { currentScreenState }
             val homeViewState by homeViewModel.viewState.collectAsState()
+            val settingsViewState by settingsViewModel.viewState.collectAsState()
             val readerViewState by readerViewModel.viewState.collectAsState()
 
             LaunchedEffect(Unit) {
@@ -234,7 +255,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            PdfReaderTheme {
+            LaunchedEffect(Unit) {
+                settingsViewModel.sideEffects.collect { effect ->
+                    when (effect) {
+                        is SettingsSideEffect.ShowToast -> {
+                            val duration = if (effect.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                            Toast.makeText(this@MainActivity, effect.message, duration).show()
+                        }
+                    }
+                }
+            }
+
+            PdfReaderTheme(themeMode = settingsViewState.themeMode) {
                 when (currentScreen) {
                     is AppScreen.Home -> {
                         HomeScreen(
@@ -246,6 +278,21 @@ class MainActivity : ComponentActivity() {
                             },
                             onPinFolderLauncher = {
                                 openFolderLauncher.launch(null)
+                            },
+                            onOpenSettings = {
+                                currentScreen = AppScreen.Settings
+                            }
+                        )
+                    }
+
+                    is AppScreen.Settings -> {
+                        SettingsScreen(
+                            viewState = settingsViewState,
+                            onIntent = settingsViewModel::onIntent,
+                            windowWidthSizeClass = windowSizeClass.widthSizeClass,
+                            onNavigateBack = {
+                                currentScreen = AppScreen.Home
+                                homeViewModel.onIntent(HomeIntent.Refresh)
                             },
                             onExportBackupLauncher = {
                                 createBackupLauncher.launch(SqliteBackupRepository.suggestedBackupFileName())
@@ -262,8 +309,6 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
-
-                    is AppScreen.Settings -> Unit
 
                     is AppScreen.Reader -> {
                         BackHandler {
@@ -316,9 +361,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        val screen = currentScreenState.value
-        if (screen is AppScreen.Reader) {
-            outState.putString(KEY_ACTIVE_READER_URI, screen.uri.toString())
+        when (val screen = currentScreenState.value) {
+            is AppScreen.Home -> outState.putString(KEY_ACTIVE_SCREEN, SCREEN_HOME)
+            is AppScreen.Settings -> outState.putString(KEY_ACTIVE_SCREEN, SCREEN_SETTINGS)
+            is AppScreen.Reader -> {
+                outState.putString(KEY_ACTIVE_SCREEN, SCREEN_READER)
+                outState.putString(KEY_ACTIVE_READER_URI, screen.uri.toString())
+            }
         }
         pendingRelinkDocumentId?.takeIf { it.isNotBlank() }?.let {
             outState.putString(KEY_PENDING_RELINK_DOC_ID, it)
@@ -335,8 +384,12 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val KEY_ACTIVE_SCREEN = "active_screen"
         private const val KEY_ACTIVE_READER_URI = "active_reader_uri"
         private const val KEY_PENDING_RELINK_DOC_ID = "pending_relink_document_id"
+        private const val SCREEN_HOME = "home"
+        private const val SCREEN_SETTINGS = "settings"
+        private const val SCREEN_READER = "reader"
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

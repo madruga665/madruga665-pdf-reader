@@ -6,8 +6,6 @@ import com.madruga665.pdfreader.core.model.FolderPdfItem
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.RecentDocument
 
-typealias PendingRestorePreview = com.madruga665.pdfreader.core.backup.PendingRestorePreview
-
 data class RelinkConflictState(
     val targetRecord: PdfDocumentRecord,
     val conflictingRecord: PdfDocumentRecord,
@@ -27,9 +25,6 @@ data class HomeViewState(
     val folderSearchQuery: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val isBackupDialogVisible: Boolean = false,
-    val isBackupInProgress: Boolean = false,
-    val pendingRestorePreview: PendingRestorePreview? = null,
     val relinkConflict: RelinkConflictState? = null
 ) {
     val isEmpty: Boolean get() = recentDocuments.isEmpty() && favoriteFolders.isEmpty()

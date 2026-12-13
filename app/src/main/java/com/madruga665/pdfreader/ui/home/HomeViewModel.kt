@@ -3,9 +3,6 @@ package com.madruga665.pdfreader.ui.home
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.madruga665.pdfreader.core.backup.BackupParseResult
-import com.madruga665.pdfreader.core.backup.BackupRepository
-import com.madruga665.pdfreader.core.backup.RestoreMode
 import com.madruga665.pdfreader.core.documents.DocumentAvailabilityChecker
 import com.madruga665.pdfreader.core.documents.DocumentRelinkPolicy
 import com.madruga665.pdfreader.core.documents.RelinkOutcome
@@ -24,7 +21,6 @@ import kotlinx.coroutines.launch
 class HomeViewModel(
     private val recentsRepository: RecentsRepository,
     private val favoriteFoldersRepository: FavoriteFoldersRepository,
-    private val backupRepository: BackupRepository? = null,
     private val documentStore: PdfDocumentStore? = null,
     private val availabilityChecker: DocumentAvailabilityChecker? = null
 ) : ViewModel() {
@@ -73,13 +69,6 @@ class HomeViewModel(
             is HomeIntent.SelectFolder -> selectFolder(intent.folder)
             is HomeIntent.OpenPdfFromFolder -> openDocument(intent.uri)
             is HomeIntent.DismissError -> _viewState.update { it.copy(errorMessage = null) }
-            is HomeIntent.OpenBackupDialog -> _viewState.update { it.copy(isBackupDialogVisible = true) }
-            is HomeIntent.DismissBackupDialog -> _viewState.update { it.copy(isBackupDialogVisible = false) }
-            is HomeIntent.ExportBackupToUri -> exportBackup(intent.uri)
-            is HomeIntent.InspectBackupUri -> inspectBackup(intent.uri)
-            is HomeIntent.SelectRestoreMode -> selectRestoreMode(intent.mode)
-            is HomeIntent.ConfirmRestore -> confirmRestore()
-            is HomeIntent.DismissRestorePreview -> _viewState.update { it.copy(pendingRestorePreview = null) }
             is HomeIntent.RequestRelinkPdf -> requestRelinkPdf(intent.documentId)
             is HomeIntent.CompleteRelinkPdf -> completeRelinkPdf(intent.documentId, intent.newUri)
             is HomeIntent.ConfirmConsolidateRelinkConflict -> confirmConsolidateRelinkConflict()
@@ -393,123 +382,4 @@ class HomeViewModel(
             recentsRepository.updateAvailabilityBatch(changes)
         }
     }
-
-    private fun exportBackup(uri: Uri) {
-        val repo = backupRepository ?: return
-        viewModelScope.launch {
-            _viewState.update { it.copy(isBackupDialogVisible = false, isBackupInProgress = true) }
-            val result = repo.exportBackup(uri.toString())
-            result.fold(
-                onSuccess = { exportResult ->
-                    val s = exportResult.summary
-                    _viewState.update { it.copy(isBackupInProgress = false) }
-                    _sideEffects.send(
-                        HomeSideEffect.ShowToast(
-                            message = "Backup SQLite exportado: ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${formatAnnotationsCount(s.annotationsCount)}",
-                            isLong = true
-                        )
-                    )
-                },
-                onFailure = { error ->
-                    _viewState.update {
-                        it.copy(
-                            isBackupInProgress = false,
-                            errorMessage = "Falha ao exportar backup: ${error.localizedMessage ?: "erro de E/S"}"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    private fun inspectBackup(uri: Uri) {
-        val repo = backupRepository ?: return
-        viewModelScope.launch {
-            _viewState.update { it.copy(isBackupDialogVisible = false, isBackupInProgress = true) }
-            when (val parsed = repo.previewBackup(uri.toString())) {
-                is BackupParseResult.Success -> {
-                    _viewState.update {
-                        it.copy(
-                            isBackupInProgress = false,
-                            pendingRestorePreview = PendingRestorePreview(
-                                payload = parsed.payload,
-                                summary = parsed.summary,
-                                selectedMode = RestoreMode.MERGE
-                            )
-                        )
-                    }
-                }
-
-                is BackupParseResult.Failure -> {
-                    _viewState.update {
-                        it.copy(
-                            isBackupInProgress = false,
-                            errorMessage = parsed.message
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun selectRestoreMode(mode: RestoreMode) {
-        _viewState.update { state ->
-            val current = state.pendingRestorePreview ?: return@update state
-            state.copy(pendingRestorePreview = current.copy(selectedMode = mode))
-        }
-    }
-
-    private fun confirmRestore() {
-        val repo = backupRepository ?: return
-        val preview = _viewState.value.pendingRestorePreview ?: return
-        viewModelScope.launch {
-            _viewState.update { it.copy(pendingRestorePreview = null, isBackupInProgress = true) }
-            val result = repo.restoreBackup(preview.payload, preview.selectedMode)
-            result.fold(
-                onSuccess = { restoreResult ->
-                    val s = restoreResult.summary
-                    val modeLabel = when (restoreResult.mode) {
-                        RestoreMode.MERGE -> "Mesclar"
-                        RestoreMode.REPLACE -> "Substituir"
-                    }
-                    _viewState.update { it.copy(isBackupInProgress = false) }
-                    // Revalidate availability of restored documents immediately (RF-12 / CA-12)
-                    if (availabilityChecker != null && documentStore != null) {
-                        val allDocs = documentStore.getAllDocumentsSnapshot()
-                        val updates = linkedMapOf<String, Boolean>()
-                        for (doc in allDocs) {
-                            val readable = availabilityChecker.isReadable(doc.documentUri)
-                            if (readable != doc.isAvailable) {
-                                updates[doc.documentUri] = readable
-                            }
-                        }
-                        if (updates.isNotEmpty()) {
-                            documentStore.updateAvailabilityBatch(updates)
-                        }
-                    } else {
-                        onIntent(HomeIntent.Refresh)
-                    }
-                    _sideEffects.send(
-                        HomeSideEffect.ShowToast(
-                            message = "Backup SQLite restaurado ($modeLabel): ${s.sessionsCount} PDFs (${s.customSpeedsCount} velocidades), " +
-                                "${s.recentsCount} recentes, ${s.favoriteFoldersCount} pastas, ${formatAnnotationsCount(s.annotationsCount)}",
-                            isLong = true
-                        )
-                    )
-                },
-                onFailure = { error ->
-                    _viewState.update {
-                        it.copy(
-                            isBackupInProgress = false,
-                            errorMessage = "Falha ao restaurar backup: ${error.localizedMessage ?: "erro inesperado"}"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    private fun formatAnnotationsCount(count: Int): String =
-        if (count == 1) "1 anotação" else "$count anotações"
 }

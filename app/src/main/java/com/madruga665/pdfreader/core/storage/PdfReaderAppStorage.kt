@@ -16,6 +16,7 @@ import com.madruga665.pdfreader.core.home.FavoriteFoldersRepository
 import com.madruga665.pdfreader.core.home.RecentsRepository
 import com.madruga665.pdfreader.core.home.SqliteFavoriteFoldersRepository
 import com.madruga665.pdfreader.core.home.SqliteRecentsRepository
+import com.madruga665.pdfreader.core.settings.ThemePreferencesRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,8 @@ class PdfReaderAppStorage private constructor(
     val recentsRepository: RecentsRepository = SqliteRecentsRepository(documentStore)
     val favoriteFoldersRepository: FavoriteFoldersRepository =
         SqliteFavoriteFoldersRepository(appContext, documentStore)
+    val themePreferencesRepository: ThemePreferencesRepository =
+        SqliteThemePreferencesRepository(documentStore)
     val availabilityChecker: DocumentAvailabilityChecker =
         AndroidDocumentAvailabilityChecker(appContext)
     val backupRepository: BackupRepository
