@@ -19,11 +19,15 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -527,5 +531,349 @@ class SettingsViewModelTest {
 
         viewModel.onIntent(SettingsIntent.DismissError)
         assertNull(viewModel.viewState.value.errorMessage)
+    }
+
+    @Test
+    fun selectThemeMode_rapidConsecutiveClicks_persistsLatestSequentiallyWithoutFlicker() = runTest {
+        val darkGate = CompletableDeferred<Unit>()
+        val lightGate = CompletableDeferred<Unit>()
+        val startedWrites = mutableListOf<AppThemeMode>()
+        val persistedOrder = mutableListOf<AppThemeMode>()
+
+        coEvery { themePreferencesRepository.setThemeMode(any()) } coAnswers {
+            val mode = firstArg<AppThemeMode>()
+            startedWrites += mode
+            when (mode) {
+                AppThemeMode.DARK -> darkGate.await()
+                AppThemeMode.LIGHT -> lightGate.await()
+                AppThemeMode.SYSTEM -> Unit
+            }
+            persistedOrder += mode
+            themeFlow.value = mode
+        }
+
+        val viewModel = SettingsViewModel(themePreferencesRepository = themePreferencesRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(listOf(AppThemeMode.DARK), startedWrites)
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.LIGHT))
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+        assertEquals(listOf(AppThemeMode.DARK), startedWrites)
+
+        val observedModesAfterLightClick = mutableListOf<AppThemeMode>()
+        val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.viewState.collect { state ->
+                observedModesAfterLightClick += state.themeMode
+            }
+        }
+
+        // Complete the first write; intermediate DARK emission from observeThemeMode must not flicker UI
+        darkGate.complete(Unit)
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(listOf(AppThemeMode.DARK), persistedOrder)
+        assertEquals(listOf(AppThemeMode.DARK, AppThemeMode.LIGHT), startedWrites)
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+
+        // Complete the latest write
+        lightGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf(AppThemeMode.DARK, AppThemeMode.LIGHT), persistedOrder)
+        assertEquals(AppThemeMode.LIGHT, themeFlow.value)
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+        assertTrue(observedModesAfterLightClick.all { it == AppThemeMode.LIGHT })
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun selectThemeMode_rapidClicksBeforeWorkerStarts_conflatesAndPersistsLatest() = runTest {
+        val viewModel = SettingsViewModel(themePreferencesRepository = themePreferencesRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.LIGHT))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(AppThemeMode.LIGHT, themeFlow.value)
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+        coVerify(exactly = 0) { themePreferencesRepository.setThemeMode(AppThemeMode.DARK) }
+        coVerify(exactly = 1) { themePreferencesRepository.setThemeMode(AppThemeMode.LIGHT) }
+    }
+
+    @Test
+    fun observeThemeMode_delayedInitialEmission_doesNotOverwriteInProgressUserSelection() = runTest {
+        val delayedThemeFlow = MutableSharedFlow<AppThemeMode>(extraBufferCapacity = 4)
+        val writeGate = CompletableDeferred<Unit>()
+        val repo = mockk<ThemePreferencesRepository>(relaxed = true)
+        every { repo.observeThemeMode() } returns delayedThemeFlow
+        coEvery { repo.setThemeMode(AppThemeMode.DARK) } coAnswers {
+            writeGate.await()
+            delayedThemeFlow.tryEmit(AppThemeMode.DARK)
+        }
+
+        val viewModel = SettingsViewModel(themePreferencesRepository = repo)
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+
+        // Cold-start persisted value arrives after user already selected DARK
+        delayedThemeFlow.tryEmit(AppThemeMode.LIGHT)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+
+        writeGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+    }
+
+    @Test
+    fun selectThemeMode_persistenceFailure_setsErrorMessageAndRevertsToLastPersistedThemeMode() = runTest {
+        themeFlow.value = AppThemeMode.LIGHT
+        coEvery { themePreferencesRepository.setThemeMode(AppThemeMode.DARK) } throws IOException("Disk full")
+
+        val viewModel = SettingsViewModel(themePreferencesRepository = themePreferencesRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+        assertTrue(viewModel.viewState.value.errorMessage?.contains("Disk full") == true)
+    }
+
+    @Test
+    fun selectThemeMode_olderWriteFailureWhileNewerWritePending_keepsNewerSelection() = runTest {
+        themeFlow.value = AppThemeMode.LIGHT
+        val darkGate = CompletableDeferred<Unit>()
+        val systemGate = CompletableDeferred<Unit>()
+
+        coEvery { themePreferencesRepository.setThemeMode(AppThemeMode.DARK) } coAnswers {
+            darkGate.await()
+            throw IOException("Transient write error")
+        }
+        coEvery { themePreferencesRepository.setThemeMode(AppThemeMode.SYSTEM) } coAnswers {
+            systemGate.await()
+            themeFlow.value = AppThemeMode.SYSTEM
+        }
+
+        val viewModel = SettingsViewModel(themePreferencesRepository = themePreferencesRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        testDispatcher.scheduler.runCurrent()
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.SYSTEM))
+        assertEquals(AppThemeMode.SYSTEM, viewModel.viewState.value.themeMode)
+
+        darkGate.complete(Unit)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(AppThemeMode.SYSTEM, viewModel.viewState.value.themeMode)
+
+        systemGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.SYSTEM, viewModel.viewState.value.themeMode)
+        assertEquals(AppThemeMode.SYSTEM, themeFlow.value)
+    }
+
+    @Test
+    fun observeThemeMode_postRestoreEmissionAfterSettledManualWrite_updatesViewStateImmediately() = runTest {
+        themeFlow.value = AppThemeMode.LIGHT
+        val viewModel = SettingsViewModel(themePreferencesRepository = themePreferencesRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.LIGHT, viewModel.viewState.value.themeMode)
+
+        viewModel.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.DARK, viewModel.viewState.value.themeMode)
+
+        // Simulates backup restore emitting a new persisted theme once no manual write is pending
+        themeFlow.value = AppThemeMode.SYSTEM
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(AppThemeMode.SYSTEM, viewModel.viewState.value.themeMode)
+    }
+
+    @Test
+    fun confirmRestore_keepsBackupInProgressDuringRevalidationAndBlocksConcurrentReentrancy() = runTest {
+        val backupRepo = mockk<BackupRepository>()
+        val documentStore = mockk<PdfDocumentStore>(relaxed = true)
+        val availabilityChecker = mockk<DocumentAvailabilityChecker>()
+        val revalidationGate = CompletableDeferred<Boolean>()
+
+        val missingDoc = PdfDocumentRecord.createSanitized(
+            id = "restored-uuid-missing",
+            documentUri = "content://other_device/book.pdf",
+            fileName = "book.pdf",
+            pageCount = 15,
+            isAvailable = true
+        )
+        val payload = BackupPayload(
+            exportedAt = 1764100000000L,
+            appVersion = "1.0.0",
+            globalDefaultSpeedPxPerSec = 120f,
+            documents = listOf(missingDoc)
+        )
+        val backupUri = mockk<Uri>(relaxed = true)
+        every { backupUri.toString() } returns "content://backup/reval.db"
+        val secondaryUri = mockk<Uri>(relaxed = true)
+        every { secondaryUri.toString() } returns "content://backup/other.db"
+
+        coEvery { backupRepo.previewBackup("content://backup/reval.db") } returns
+            BackupParseResult.Success(payload, payload.toSummary())
+        coEvery { backupRepo.restoreBackup(payload, RestoreMode.MERGE) } returns
+            Result.success(BackupRestoreResult(mode = RestoreMode.MERGE, summary = payload.toSummary()))
+        coEvery { documentStore.getAllDocumentsSnapshot() } returns listOf(missingDoc)
+        coEvery { availabilityChecker.isReadable("content://other_device/book.pdf") } coAnswers {
+            revalidationGate.await()
+        }
+
+        val viewModel = SettingsViewModel(
+            themePreferencesRepository = themePreferencesRepository,
+            backupRepository = backupRepo,
+            documentStore = documentStore,
+            availabilityChecker = availabilityChecker
+        )
+
+        viewModel.onIntent(SettingsIntent.InspectBackupUri(backupUri))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(SettingsIntent.ConfirmRestore)
+            testDispatcher.scheduler.runCurrent()
+
+            coVerify(exactly = 1) { backupRepo.restoreBackup(payload, RestoreMode.MERGE) }
+            assertTrue(viewModel.viewState.value.isBackupInProgress)
+
+            // Reentrant backup/restore actions must be ignored while revalidation is still in progress
+            viewModel.onIntent(SettingsIntent.OpenBackupDialog)
+            viewModel.onIntent(SettingsIntent.ExportBackupToUri(secondaryUri))
+            viewModel.onIntent(SettingsIntent.InspectBackupUri(secondaryUri))
+            viewModel.onIntent(SettingsIntent.ConfirmRestore)
+            testDispatcher.scheduler.runCurrent()
+
+            assertFalse(viewModel.viewState.value.isBackupDialogVisible)
+            coVerify(exactly = 0) { backupRepo.exportBackup(any()) }
+            coVerify(exactly = 1) { backupRepo.previewBackup(any()) }
+            coVerify(exactly = 1) { backupRepo.restoreBackup(any(), any()) }
+
+            revalidationGate.complete(false)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertFalse(viewModel.viewState.value.isBackupInProgress)
+            coVerify(exactly = 1) {
+                documentStore.updateAvailabilityBatch(
+                    match { it.size == 1 && it["content://other_device/book.pdf"] == false }
+                )
+            }
+            val toast = awaitItem() as SettingsSideEffect.ShowToast
+            assertTrue(toast.message.contains("Backup SQLite restaurado"))
+        }
+    }
+
+    @Test
+    fun confirmRestore_revalidationFailure_preservesRestoreSuccessAndClearsProgress() = runTest {
+        val backupRepo = mockk<BackupRepository>()
+        val documentStore = mockk<PdfDocumentStore>(relaxed = true)
+        val availabilityChecker = mockk<DocumentAvailabilityChecker>()
+
+        val doc = PdfDocumentRecord.createSanitized(
+            id = "restored-uuid-1",
+            documentUri = "content://other_device/doc.pdf",
+            fileName = "doc.pdf",
+            pageCount = 8,
+            isAvailable = true
+        )
+        val payload = BackupPayload(
+            exportedAt = 1764100000000L,
+            appVersion = "1.0.0",
+            globalDefaultSpeedPxPerSec = 120f,
+            documents = listOf(doc)
+        )
+        val backupUri = mockk<Uri>(relaxed = true)
+        every { backupUri.toString() } returns "content://backup/reval_err.db"
+
+        coEvery { backupRepo.previewBackup("content://backup/reval_err.db") } returns
+            BackupParseResult.Success(payload, payload.toSummary())
+        coEvery { backupRepo.restoreBackup(payload, RestoreMode.MERGE) } returns
+            Result.success(BackupRestoreResult(mode = RestoreMode.MERGE, summary = payload.toSummary()))
+        coEvery { documentStore.getAllDocumentsSnapshot() } returns listOf(doc)
+        coEvery { availabilityChecker.isReadable("content://other_device/doc.pdf") } throws
+            SecurityException("SAF permission revoked")
+
+        val viewModel = SettingsViewModel(
+            themePreferencesRepository = themePreferencesRepository,
+            backupRepository = backupRepo,
+            documentStore = documentStore,
+            availabilityChecker = availabilityChecker
+        )
+
+        viewModel.onIntent(SettingsIntent.InspectBackupUri(backupUri))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(SettingsIntent.ConfirmRestore)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertFalse(viewModel.viewState.value.isBackupInProgress)
+            assertNull(viewModel.viewState.value.errorMessage)
+            val toast = awaitItem() as SettingsSideEffect.ShowToast
+            assertTrue(toast.message.contains("Backup SQLite restaurado"))
+        }
+    }
+
+    @Test
+    fun backupOperations_ignoreReentrantIntentsWhileExportIsInProgress() = runTest {
+        val backupRepo = mockk<BackupRepository>()
+        val exportGate = CompletableDeferred<Result<BackupExportResult>>()
+        val summary = BackupSummary(
+            exportedAt = 1764100000000L,
+            appVersion = "1.0.0",
+            globalDefaultSpeedPxPerSec = 120f,
+            sessionsCount = 1,
+            customSpeedsCount = 0,
+            recentsCount = 1,
+            favoriteFoldersCount = 0,
+            annotationsCount = 0
+        )
+        val uri1 = mockk<Uri>(relaxed = true)
+        every { uri1.toString() } returns "content://backup/export1.db"
+        val uri2 = mockk<Uri>(relaxed = true)
+        every { uri2.toString() } returns "content://backup/export2.db"
+
+        coEvery { backupRepo.exportBackup("content://backup/export1.db") } coAnswers {
+            exportGate.await()
+        }
+
+        val viewModel = SettingsViewModel(
+            themePreferencesRepository = themePreferencesRepository,
+            backupRepository = backupRepo
+        )
+
+        viewModel.onIntent(SettingsIntent.ExportBackupToUri(uri1))
+        assertTrue(viewModel.viewState.value.isBackupInProgress)
+
+        // Immediate same-frame and mid-flight reentrant calls must all be ignored
+        viewModel.onIntent(SettingsIntent.OpenBackupDialog)
+        viewModel.onIntent(SettingsIntent.ExportBackupToUri(uri2))
+        viewModel.onIntent(SettingsIntent.InspectBackupUri(uri2))
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.viewState.value.isBackupDialogVisible)
+        coVerify(exactly = 1) { backupRepo.exportBackup("content://backup/export1.db") }
+        coVerify(exactly = 0) { backupRepo.exportBackup("content://backup/export2.db") }
+        coVerify(exactly = 0) { backupRepo.previewBackup(any()) }
+
+        exportGate.complete(Result.success(BackupExportResult(summary)))
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.viewState.value.isBackupInProgress)
     }
 }
