@@ -36,8 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.core.backup.PendingRestorePreview
 import com.madruga665.pdfreader.core.backup.RestoreMode
-import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.ui.home.RelinkConflictState
+import com.madruga665.pdfreader.ui.settings.SettingsLayoutPolicy
 import com.madruga665.pdfreader.ui.theme.NeobrutalismMetrics
 import com.madruga665.pdfreader.ui.theme.NeobrutalismTheme
 import com.madruga665.pdfreader.ui.theme.neobrutalistShadow
@@ -193,7 +193,7 @@ fun RestorePreviewDialog(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SummaryRow("Tema do aplicativo", preview.summary.themeMode.toBackupDisplayLabel())
+                SummaryRow("Tema do aplicativo", SettingsLayoutPolicy.titleFor(preview.summary.themeMode))
                 SummaryRow("Velocidade padrão global", "${preview.summary.globalDefaultSpeedPxPerSec.toInt()} px/s")
                 SummaryRow("PDFs / sessões de leitura", "${preview.summary.sessionsCount}")
                 SummaryRow("Velocidades personalizadas", "${preview.summary.customSpeedsCount}")
@@ -302,12 +302,6 @@ fun RelinkConflictDialog(
                 .verticalScroll(rememberScrollState())
         )
     }
-}
-
-private fun AppThemeMode.toBackupDisplayLabel(): String = when (this) {
-    AppThemeMode.SYSTEM -> "Seguir o sistema"
-    AppThemeMode.LIGHT -> "Claro"
-    AppThemeMode.DARK -> "Escuro"
 }
 
 @Composable

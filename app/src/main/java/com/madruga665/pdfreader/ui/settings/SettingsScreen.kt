@@ -382,11 +382,13 @@ private fun AppearanceSection(
 }
 
 @Composable
-private fun ThemeOptionVerticalCard(
+private fun ThemeOptionCardContainer(
     option: SettingsThemeOption,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    fillMaxHeight: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable (titleColor: Color, descriptionColor: Color) -> Unit
 ) {
     val colors = NeobrutalismTheme.colors
     val shape = RoundedCornerShape(NeobrutalismMetrics.CornerRadiusMedium)
@@ -395,6 +397,7 @@ private fun ThemeOptionVerticalCard(
     val descriptionColor = if (selected) colors.onAccent else colors.subtext
     val shadowOffset = if (selected) NeobrutalismMetrics.ShadowOffsetCompact else 0.dp
     val borderWidth = if (selected) NeobrutalismMetrics.BorderWidth else NeobrutalismMetrics.BorderWidthCompact
+    val surfaceSizeModifier = if (fillMaxHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
 
     Box(
         modifier = modifier.padding(
@@ -402,9 +405,8 @@ private fun ThemeOptionVerticalCard(
             bottom = NeobrutalismMetrics.ShadowOffsetCompact
         )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
+        Box(
+            modifier = surfaceSizeModifier
                 .neobrutalistShadow(
                     shadowColor = colors.shadow,
                     borderColor = colors.border,
@@ -419,7 +421,30 @@ private fun ThemeOptionVerticalCard(
                     onClick = onClick,
                     role = Role.RadioButton
                 )
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(12.dp)
+        ) {
+            content(titleColor, descriptionColor)
+        }
+    }
+}
+
+@Composable
+private fun ThemeOptionVerticalCard(
+    option: SettingsThemeOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeobrutalismTheme.colors
+    ThemeOptionCardContainer(
+        option = option,
+        selected = selected,
+        onClick = onClick,
+        fillMaxHeight = false,
+        modifier = modifier
+    ) { titleColor, descriptionColor ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -464,37 +489,15 @@ private fun ThemeOptionHorizontalCard(
     modifier: Modifier = Modifier
 ) {
     val colors = NeobrutalismTheme.colors
-    val shape = RoundedCornerShape(NeobrutalismMetrics.CornerRadiusMedium)
-    val containerColor = if (selected) colors.accentYellow else colors.background
-    val titleColor = if (selected) colors.onAccent else colors.onSurface
-    val descriptionColor = if (selected) colors.onAccent else colors.subtext
-    val shadowOffset = if (selected) NeobrutalismMetrics.ShadowOffsetCompact else 0.dp
-    val borderWidth = if (selected) NeobrutalismMetrics.BorderWidth else NeobrutalismMetrics.BorderWidthCompact
-
-    Box(
-        modifier = modifier.padding(
-            end = NeobrutalismMetrics.ShadowOffsetCompact,
-            bottom = NeobrutalismMetrics.ShadowOffsetCompact
-        )
-    ) {
+    ThemeOptionCardContainer(
+        option = option,
+        selected = selected,
+        onClick = onClick,
+        fillMaxHeight = true,
+        modifier = modifier
+    ) { titleColor, descriptionColor ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .neobrutalistShadow(
-                    shadowColor = colors.shadow,
-                    borderColor = colors.border,
-                    borderWidth = borderWidth,
-                    shadowOffset = shadowOffset,
-                    shape = shape
-                )
-                .background(containerColor, shape)
-                .testTag("theme_option_${option.mode.storageValue}")
-                .selectable(
-                    selected = selected,
-                    onClick = onClick,
-                    role = Role.RadioButton
-                )
-                .padding(12.dp),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -557,11 +560,7 @@ private fun DataAndBackupSection(
             containerColor = colors.surface,
             borderWidth = NeobrutalismMetrics.BorderWidth,
             shadowOffset = NeobrutalismMetrics.ShadowOffset,
-            onClick = {
-                if (!isBackupInProgress) {
-                    onOpenBackupDialog()
-                }
-            }
+            onClick = if (isBackupInProgress) null else onOpenBackupDialog
         ) {
             Row(
                 modifier = Modifier

@@ -44,6 +44,13 @@ class SettingsLayoutPolicyTest {
     }
 
     @Test
+    fun titleFor_returnsCanonicalDisplayLabelsForAllThemeModes() {
+        assertEquals("Seguir o sistema", SettingsLayoutPolicy.titleFor(AppThemeMode.SYSTEM))
+        assertEquals("Claro", SettingsLayoutPolicy.titleFor(AppThemeMode.LIGHT))
+        assertEquals("Escuro", SettingsLayoutPolicy.titleFor(AppThemeMode.DARK))
+    }
+
+    @Test
     fun metricsFor_compact_usesVerticalThemeStackAndFullWidth() {
         val metrics = SettingsLayoutPolicy.metricsFor(WindowWidthSizeClass.Compact)
 
