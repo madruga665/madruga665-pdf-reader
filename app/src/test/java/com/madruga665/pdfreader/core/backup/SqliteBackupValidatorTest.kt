@@ -7,6 +7,7 @@ import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
@@ -258,6 +259,90 @@ class SqliteBackupValidatorTest {
             val missingColsResult = validator.validateAndRead(missingColsFile)
             assertTrue(missingColsResult is BackupParseResult.Failure)
             assertEquals(BackupErrorReason.INVALID_STRUCTURE, (missingColsResult as BackupParseResult.Failure).reason)
+        }
+    }
+
+    @Test
+    fun `reads valid themeMode from backup app_settings into payload and summary`() = runTest {
+        val (db, validator) = createValidator("host_theme_valid.db")
+        db.use {
+            val darkFile = tempFolder.newFile("backup_dark.db")
+            SqliteAppDatabase(JdbcSqliteDriver(darkFile)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                store.setThemeMode(AppThemeMode.DARK)
+            }
+            val darkResult = validator.validateAndRead(darkFile)
+            assertTrue(darkResult is BackupParseResult.Success)
+            val darkSuccess = darkResult as BackupParseResult.Success
+            assertEquals(AppThemeMode.DARK, darkSuccess.payload.themeMode)
+            assertEquals(AppThemeMode.DARK, darkSuccess.summary.themeMode)
+
+            val lightFile = tempFolder.newFile("backup_light.db")
+            SqliteAppDatabase(JdbcSqliteDriver(lightFile)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "  LiGhT ")
+            }
+            val lightResult = validator.validateAndRead(lightFile)
+            assertTrue(lightResult is BackupParseResult.Success)
+            val lightSuccess = lightResult as BackupParseResult.Success
+            assertEquals(AppThemeMode.LIGHT, lightSuccess.payload.themeMode)
+            assertEquals(AppThemeMode.LIGHT, lightSuccess.summary.themeMode)
+        }
+    }
+
+    @Test
+    fun `accepts legacy v1 and v2 backups without theme_mode key defaulting to SYSTEM`() = runTest {
+        val (db, validator) = createValidator("host_theme_legacy.db")
+        db.use {
+            val v1File = tempFolder.newFile("legacy_v1_no_theme.db")
+            JdbcSqliteDriver(v1File, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("PRAGMA user_version = 1")
+                }
+            }
+            val v1Result = validator.validateAndRead(v1File)
+            assertTrue(v1Result is BackupParseResult.Success)
+            val v1Success = v1Result as BackupParseResult.Success
+            assertEquals(AppThemeMode.SYSTEM, v1Success.payload.themeMode)
+            assertEquals(AppThemeMode.SYSTEM, v1Success.summary.themeMode)
+
+            val v2File = tempFolder.newFile("legacy_v2_no_theme.db")
+            SqliteAppDatabase(JdbcSqliteDriver(v2File)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                store.setGlobalDefaultSpeed(125.0f)
+            }
+            val v2Result = validator.validateAndRead(v2File)
+            assertTrue(v2Result is BackupParseResult.Success)
+            val v2Success = v2Result as BackupParseResult.Success
+            assertEquals(AppThemeMode.SYSTEM, v2Success.payload.themeMode)
+            assertEquals(AppThemeMode.SYSTEM, v2Success.summary.themeMode)
+        }
+    }
+
+    @Test
+    fun `accepts backup with empty or corrupted theme_mode value defaulting to SYSTEM`() = runTest {
+        val (db, validator) = createValidator("host_theme_corrupt.db")
+        db.use {
+            val emptyThemeFile = tempFolder.newFile("backup_empty_theme.db")
+            SqliteAppDatabase(JdbcSqliteDriver(emptyThemeFile)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "   ")
+            }
+            val emptyResult = validator.validateAndRead(emptyThemeFile)
+            assertTrue(emptyResult is BackupParseResult.Success)
+            assertEquals(AppThemeMode.SYSTEM, (emptyResult as BackupParseResult.Success).payload.themeMode)
+            assertEquals(AppThemeMode.SYSTEM, emptyResult.summary.themeMode)
+
+            val invalidThemeFile = tempFolder.newFile("backup_invalid_theme.db")
+            SqliteAppDatabase(JdbcSqliteDriver(invalidThemeFile)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "corrupted_theme_xyz")
+            }
+            val invalidResult = validator.validateAndRead(invalidThemeFile)
+            assertTrue(invalidResult is BackupParseResult.Success)
+            assertEquals(AppThemeMode.SYSTEM, (invalidResult as BackupParseResult.Success).payload.themeMode)
+            assertEquals(AppThemeMode.SYSTEM, invalidResult.summary.themeMode)
         }
     }
 }

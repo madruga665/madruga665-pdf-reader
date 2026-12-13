@@ -26,8 +26,13 @@ class SqliteBackupRepository(
         val now = clock()
         val stagingFile = File(stagingDirectory, "export-${UUID.randomUUID()}.db")
         return try {
+            val currentThemeMode = documentStore.getThemeModeSnapshot()
             documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION, appVersion)
             documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT, now.toString())
+            documentStore.setAppSetting(
+                PdfReaderDatabaseSchema.SETTING_THEME_MODE,
+                currentThemeMode.storageValue
+            )
 
             val payload = captureLocalPayload(now)
 
@@ -90,7 +95,8 @@ class SqliteBackupRepository(
             documents = merged.documents,
             favoriteFolders = merged.favoriteFolders,
             nowMillis = now,
-            annotations = merged.annotations
+            annotations = merged.annotations,
+            themeMode = merged.themeMode
         )
         Result.success(
             BackupRestoreResult(
@@ -110,6 +116,7 @@ class SqliteBackupRepository(
         val documents = documentStore.getAllDocumentsSnapshot()
         val folders = documentStore.getFavoriteFoldersSnapshot()
         val annotations = documentStore.getAllAnnotationsSnapshot()
+        val themeMode = documentStore.getThemeModeSnapshot()
         return BackupPayload(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
             exportedAt = exportedAt,
@@ -117,7 +124,8 @@ class SqliteBackupRepository(
             globalDefaultSpeedPxPerSec = globalSpeed,
             documents = documents,
             favoriteFolders = folders,
-            annotations = annotations
+            annotations = annotations,
+            themeMode = themeMode
         )
     }
 
