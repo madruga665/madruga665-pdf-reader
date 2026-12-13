@@ -1,6 +1,5 @@
 package com.madruga665.pdfreader.core.backup
 
-import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
@@ -26,12 +25,9 @@ class SqliteBackupRepository(
         val now = clock()
         val stagingFile = File(stagingDirectory, "export-${UUID.randomUUID()}.db")
         return try {
-            val currentThemeMode = documentStore.getThemeModeSnapshot()
-            documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_APP_VERSION, appVersion)
-            documentStore.setAppSetting(PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT, now.toString())
-            documentStore.setAppSetting(
-                PdfReaderDatabaseSchema.SETTING_THEME_MODE,
-                currentThemeMode.storageValue
+            documentStore.prepareBackupExportMetadata(
+                appVersion = appVersion,
+                exportedAtMillis = now
             )
 
             val payload = captureLocalPayload(now)
