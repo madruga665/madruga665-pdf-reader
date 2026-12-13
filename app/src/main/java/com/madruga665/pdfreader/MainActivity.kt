@@ -263,6 +263,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    is AppScreen.Settings -> Unit
+
                     is AppScreen.Reader -> {
                         BackHandler {
                             currentScreen = AppScreen.Home
