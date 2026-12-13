@@ -458,15 +458,46 @@ class SqlitePdfDocumentStore(
         notifyChanged()
     }
 
+    override suspend fun prepareBackupExportMetadata(
+        appVersion: String,
+        exportedAtMillis: Long
+    ) {
+        awaitReady()
+        database.withConnection { conn ->
+            conn.inTransaction { tx ->
+                upsertAppSetting(
+                    tx,
+                    PdfReaderDatabaseSchema.SETTING_APP_VERSION,
+                    appVersion
+                )
+                upsertAppSetting(
+                    tx,
+                    PdfReaderDatabaseSchema.SETTING_LAST_BACKUP_EXPORTED_AT,
+                    exportedAtMillis.toString()
+                )
+                val rawThemeMode = readAppSetting(tx, PdfReaderDatabaseSchema.SETTING_THEME_MODE)
+                val resolvedThemeMode = AppThemeMode.fromStorageValue(rawThemeMode)
+                if (rawThemeMode != resolvedThemeMode.storageValue) {
+                    upsertAppSetting(
+                        tx,
+                        PdfReaderDatabaseSchema.SETTING_THEME_MODE,
+                        resolvedThemeMode.storageValue
+                    )
+                }
+            }
+        }
+        notifyChanged()
+    }
+
+    // Intentionally bypasses awaitReady() because LegacyDataStoreMigrator never migrates theme_mode,
+    // avoiding startup theme flash while legacy migration runs in the background.
     override fun observeThemeMode(): Flow<AppThemeMode> =
         changeSignal.map { getThemeModeSnapshot() }.distinctUntilChanged()
 
-    override suspend fun getThemeModeSnapshot(): AppThemeMode {
-        awaitReady()
-        return database.withConnection(readOnly = true) { conn ->
+    override suspend fun getThemeModeSnapshot(): AppThemeMode =
+        database.withConnection(readOnly = true) { conn ->
             readThemeMode(conn)
         }
-    }
 
     override suspend fun setThemeMode(mode: AppThemeMode) {
         awaitReady()

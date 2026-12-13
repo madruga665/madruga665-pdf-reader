@@ -49,6 +49,7 @@ interface PdfDocumentStore : ReadingSessionStore {
     suspend fun isDataStoreMigrationCompleted(): Boolean
     suspend fun getAppSetting(key: String): String?
     suspend fun setAppSetting(key: String, value: String)
+    suspend fun prepareBackupExportMetadata(appVersion: String, exportedAtMillis: Long) {}
 
     fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.DEFAULT)
     suspend fun getThemeModeSnapshot(): AppThemeMode = AppThemeMode.DEFAULT
