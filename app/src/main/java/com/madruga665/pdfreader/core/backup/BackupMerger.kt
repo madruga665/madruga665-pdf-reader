@@ -1,6 +1,7 @@
 package com.madruga665.pdfreader.core.backup
 
 import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
@@ -29,7 +30,8 @@ object BackupMerger {
                 favoriteFolders = incoming.favoriteFolders
                     .distinctBy { it.treeUri }
                     .sortedByDescending { it.pinnedTimestamp },
-                annotations = replacedAnnotations
+                annotations = replacedAnnotations,
+                themeMode = incoming.themeMode
             )
         }
 
@@ -42,6 +44,15 @@ object BackupMerger {
         } else {
             local.globalDefaultSpeedPxPerSec
         }.let(PdfDocumentRecord::sanitizeSpeed)
+
+        val resolvedThemeMode = if (
+            local.themeMode == AppThemeMode.SYSTEM &&
+            incoming.themeMode != AppThemeMode.SYSTEM
+        ) {
+            incoming.themeMode
+        } else {
+            local.themeMode
+        }
 
         val documentIdRemap = mutableMapOf<String, String>()
         val mergedDocuments = mergeDocuments(local.documents, incoming.documents, documentIdRemap)
@@ -61,7 +72,8 @@ object BackupMerger {
             globalDefaultSpeedPxPerSec = resolvedGlobalSpeed,
             documents = mergedDocuments,
             favoriteFolders = mergedFolders,
-            annotations = mergedAnnotations
+            annotations = mergedAnnotations,
+            themeMode = resolvedThemeMode
         )
     }
 

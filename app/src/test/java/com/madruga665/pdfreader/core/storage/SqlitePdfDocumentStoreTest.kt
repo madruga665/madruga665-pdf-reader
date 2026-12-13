@@ -1,11 +1,13 @@
 package com.madruga665.pdfreader.core.storage
 
+import app.cash.turbine.test
 import com.madruga665.pdfreader.core.database.JdbcSqliteDriver
 import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
 import com.madruga665.pdfreader.core.database.SqliteCursor
 import com.madruga665.pdfreader.core.database.SqliteDriver
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
@@ -403,6 +405,10 @@ class SqlitePdfDocumentStoreTest {
             compatStore.setGlobalDefaultSpeed(120.0f)
             compatStore.setGlobalDefaultSpeed(175.0f)
             assertEquals(175.0f, compatStore.getGlobalDefaultSpeed().first(), 0.001f)
+
+            compatStore.setThemeMode(AppThemeMode.DARK)
+            compatStore.setThemeMode(AppThemeMode.LIGHT)
+            assertEquals(AppThemeMode.LIGHT, compatStore.getThemeModeSnapshot())
         }
 
         assertTrue(executedSql.isNotEmpty())
@@ -431,6 +437,94 @@ class SqlitePdfDocumentStoreTest {
             "SqlitePdfDocumentStore.kt must not contain ON CONFLICT for minSdk 26 compatibility",
             content.contains("ON CONFLICT", ignoreCase = true)
         )
+    }
+
+    @Test
+    fun `themeMode defaults to SYSTEM when theme_mode setting is absent`() = runTest {
+        assertNull(store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+    }
+
+    @Test
+    fun `setThemeMode persists LIGHT DARK and SYSTEM in app_settings and re-emits observeThemeMode`() = runTest {
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.SYSTEM, awaitItem())
+
+            store.setThemeMode(AppThemeMode.LIGHT)
+            assertEquals(AppThemeMode.LIGHT, awaitItem())
+            assertEquals("light", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.LIGHT, store.getThemeModeSnapshot())
+
+            store.setThemeMode(AppThemeMode.DARK)
+            assertEquals(AppThemeMode.DARK, awaitItem())
+            assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+
+            store.setThemeMode(AppThemeMode.SYSTEM)
+            assertEquals(AppThemeMode.SYSTEM, awaitItem())
+            assertEquals("system", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `themeMode falls back safely to SYSTEM for blank or corrupted app_settings values`() = runTest {
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "   ")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "sepia-invalid")
+        assertEquals(AppThemeMode.SYSTEM, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.SYSTEM, store.observeThemeMode().first())
+
+        store.setAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "  DARK  ")
+        assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+        assertEquals(AppThemeMode.DARK, store.observeThemeMode().first())
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot updates themeMode atomically and re-emits observeThemeMode`() = runTest {
+        store.setThemeMode(AppThemeMode.LIGHT)
+
+        store.observeThemeMode().test {
+            assertEquals(AppThemeMode.LIGHT, awaitItem())
+
+            store.replaceDatabaseSnapshot(
+                globalDefaultSpeedPxPerSec = 120.0f,
+                documents = emptyList(),
+                favoriteFolders = emptyList(),
+                nowMillis = 5000L,
+                themeMode = AppThemeMode.DARK
+            )
+
+            assertEquals(AppThemeMode.DARK, awaitItem())
+            assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+            assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot preserves existing themeMode when themeMode parameter is null`() = runTest {
+        store.setThemeMode(AppThemeMode.DARK)
+
+        store.replaceDatabaseSnapshot(
+            globalDefaultSpeedPxPerSec = 135.0f,
+            documents = emptyList(),
+            favoriteFolders = emptyList(),
+            nowMillis = 6000L
+        )
+
+        assertEquals(AppThemeMode.DARK, store.getThemeModeSnapshot())
+        assertEquals("dark", store.getAppSetting(PdfReaderDatabaseSchema.SETTING_THEME_MODE))
+        assertEquals(AppThemeMode.DARK, store.observeThemeMode().first())
     }
 
     private class SqlRecordingDriver(

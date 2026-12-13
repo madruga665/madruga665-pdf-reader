@@ -6,12 +6,14 @@ import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.database.SqliteConnection
 import com.madruga665.pdfreader.core.database.SqliteCursor
 import com.madruga665.pdfreader.core.documents.DocumentRelinkPolicy
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import java.util.UUID
@@ -456,6 +458,28 @@ class SqlitePdfDocumentStore(
         notifyChanged()
     }
 
+    override fun observeThemeMode(): Flow<AppThemeMode> =
+        changeSignal.map { getThemeModeSnapshot() }.distinctUntilChanged()
+
+    override suspend fun getThemeModeSnapshot(): AppThemeMode {
+        awaitReady()
+        return database.withConnection(readOnly = true) { conn ->
+            readThemeMode(conn)
+        }
+    }
+
+    override suspend fun setThemeMode(mode: AppThemeMode) {
+        awaitReady()
+        database.withConnection { conn ->
+            upsertAppSetting(
+                conn,
+                PdfReaderDatabaseSchema.SETTING_THEME_MODE,
+                mode.storageValue
+            )
+        }
+        notifyChanged()
+    }
+
     override suspend fun getFavoriteFoldersSnapshot(): List<FavoriteFolder> {
         awaitReady()
         return database.withConnection(readOnly = true) { conn ->
@@ -574,7 +598,8 @@ class SqlitePdfDocumentStore(
         documents: List<PdfDocumentRecord>,
         favoriteFolders: List<FavoriteFolder>,
         nowMillis: Long,
-        annotations: List<PdfAnnotation>
+        annotations: List<PdfAnnotation>,
+        themeMode: AppThemeMode?
     ) {
         awaitReady()
         val safeGlobalSpeed = PdfDocumentRecord.sanitizeSpeed(globalDefaultSpeedPxPerSec)
@@ -608,6 +633,13 @@ class SqlitePdfDocumentStore(
                     PdfReaderDatabaseSchema.SETTING_GLOBAL_DEFAULT_SPEED,
                     safeGlobalSpeed.toString()
                 )
+                if (themeMode != null) {
+                    upsertAppSetting(
+                        tx,
+                        PdfReaderDatabaseSchema.SETTING_THEME_MODE,
+                        themeMode.storageValue
+                    )
+                }
                 // Always ensure migration flag remains "1" so legacy DataStore is never re-imported over a restored backup
                 upsertAppSetting(
                     tx,
@@ -914,6 +946,11 @@ class SqlitePdfDocumentStore(
         val raw = readAppSetting(conn, PdfReaderDatabaseSchema.SETTING_GLOBAL_DEFAULT_SPEED)
         val parsed = raw?.toFloatOrNull() ?: SpeedPreset.MEDIUM.speedPxPerSec
         return PdfDocumentRecord.sanitizeSpeed(parsed)
+    }
+
+    private fun readThemeMode(conn: SqliteConnection): AppThemeMode {
+        val raw = readAppSetting(conn, PdfReaderDatabaseSchema.SETTING_THEME_MODE)
+        return AppThemeMode.fromStorageValue(raw)
     }
 
     private fun querySingleDocument(
