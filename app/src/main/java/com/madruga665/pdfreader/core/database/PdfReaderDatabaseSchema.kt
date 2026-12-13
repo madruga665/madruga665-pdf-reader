@@ -15,6 +15,7 @@ object PdfReaderDatabaseSchema {
     const val SETTING_APP_VERSION = "app_version"
     const val SETTING_LAST_BACKUP_EXPORTED_AT = "last_backup_exported_at"
     const val SETTING_ANNOTATION_TOOL_PREFS = "annotation_tool_prefs"
+    const val SETTING_THEME_MODE = "theme_mode"
 
     const val MIGRATION_COMPLETED_VALUE = "1"
 

@@ -1,19 +1,12 @@
 package com.madruga665.pdfreader.ui.home
 
-import com.madruga665.pdfreader.core.backup.BackupPayload
-import com.madruga665.pdfreader.core.backup.BackupSummary
-import com.madruga665.pdfreader.core.backup.RestoreMode
 import com.madruga665.pdfreader.core.home.FileNameSearchFilter
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.FolderPdfItem
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.RecentDocument
 
-data class PendingRestorePreview(
-    val payload: BackupPayload,
-    val summary: BackupSummary,
-    val selectedMode: RestoreMode = RestoreMode.MERGE
-)
+typealias PendingRestorePreview = com.madruga665.pdfreader.core.backup.PendingRestorePreview
 
 data class RelinkConflictState(
     val targetRecord: PdfDocumentRecord,

@@ -1,6 +1,7 @@
 package com.madruga665.pdfreader.core.backup
 
 import com.madruga665.pdfreader.core.annotations.PdfAnnotation
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
@@ -14,7 +15,8 @@ data class BackupPayload(
     val globalDefaultSpeedPxPerSec: Float = SpeedPreset.MEDIUM.speedPxPerSec,
     val documents: List<PdfDocumentRecord> = emptyList(),
     val favoriteFolders: List<FavoriteFolder> = emptyList(),
-    val annotations: List<PdfAnnotation> = emptyList()
+    val annotations: List<PdfAnnotation> = emptyList(),
+    val themeMode: AppThemeMode = AppThemeMode.DEFAULT
 ) {
     fun toSummary(): BackupSummary = BackupSummary(
         exportedAt = exportedAt,
@@ -24,7 +26,8 @@ data class BackupPayload(
         customSpeedsCount = documents.count { it.customDefaultSpeedPxPerSec != null },
         recentsCount = documents.count { it.isInRecents },
         favoriteFoldersCount = favoriteFolders.size,
-        annotationsCount = annotations.size
+        annotationsCount = annotations.size,
+        themeMode = themeMode
     )
 }
 
@@ -41,7 +44,14 @@ data class BackupSummary(
     val customSpeedsCount: Int,
     val recentsCount: Int,
     val favoriteFoldersCount: Int,
-    val annotationsCount: Int = 0
+    val annotationsCount: Int = 0,
+    val themeMode: AppThemeMode = AppThemeMode.DEFAULT
+)
+
+data class PendingRestorePreview(
+    val payload: BackupPayload,
+    val summary: BackupSummary,
+    val selectedMode: RestoreMode = RestoreMode.MERGE
 )
 
 enum class BackupErrorReason {
