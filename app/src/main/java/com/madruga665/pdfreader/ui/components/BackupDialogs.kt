@@ -34,8 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.backup.PendingRestorePreview
 import com.madruga665.pdfreader.core.backup.RestoreMode
-import com.madruga665.pdfreader.ui.home.PendingRestorePreview
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.ui.home.RelinkConflictState
 import com.madruga665.pdfreader.ui.theme.NeobrutalismMetrics
 import com.madruga665.pdfreader.ui.theme.NeobrutalismTheme
@@ -84,7 +85,7 @@ fun BackupActionsDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Salve ou restaure localmente o banco de dados SQLite com suas velocidades por PDF, sessões de leitura, anotações, recentes e pastas favoritas.",
+                text = "Salve ou restaure localmente o banco de dados SQLite com o tema do aplicativo, suas velocidades por PDF, sessões de leitura, anotações, recentes e pastas favoritas.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.subtext
             )
@@ -192,6 +193,7 @@ fun RestorePreviewDialog(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                SummaryRow("Tema do aplicativo", preview.summary.themeMode.toBackupDisplayLabel())
                 SummaryRow("Velocidade padrão global", "${preview.summary.globalDefaultSpeedPxPerSec.toInt()} px/s")
                 SummaryRow("PDFs / sessões de leitura", "${preview.summary.sessionsCount}")
                 SummaryRow("Velocidades personalizadas", "${preview.summary.customSpeedsCount}")
@@ -300,6 +302,12 @@ fun RelinkConflictDialog(
                 .verticalScroll(rememberScrollState())
         )
     }
+}
+
+private fun AppThemeMode.toBackupDisplayLabel(): String = when (this) {
+    AppThemeMode.SYSTEM -> "Seguir o sistema"
+    AppThemeMode.LIGHT -> "Claro"
+    AppThemeMode.DARK -> "Escuro"
 }
 
 @Composable

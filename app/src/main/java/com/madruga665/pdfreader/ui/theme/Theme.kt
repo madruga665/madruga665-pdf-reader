@@ -15,9 +15,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.madruga665.pdfreader.core.model.AppThemeMode
 
 val LocalNeobrutalismColors = staticCompositionLocalOf { LightNeobrutalismColors }
 
@@ -69,31 +71,78 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+internal data class SystemBarColors(
+    val decorBackgroundColor: Color,
+    val statusBarColor: Color,
+    val navigationBarColor: Color,
+    val isLightStatusBars: Boolean,
+    val isLightNavigationBars: Boolean
+)
+
+internal fun resolveNeobrutalismColors(
+    themeMode: AppThemeMode,
+    isSystemInDarkTheme: Boolean
+): NeobrutalismColors = resolveNeobrutalismColors(
+    darkTheme = themeMode.resolveDarkTheme(isSystemInDarkTheme)
+)
+
+internal fun resolveNeobrutalismColors(
+    darkTheme: Boolean
+): NeobrutalismColors = if (darkTheme) {
+    MochaDarkNeobrutalismColors
+} else {
+    LightNeobrutalismColors
+}
+
+internal fun resolveSystemBarColors(
+    colors: NeobrutalismColors,
+    sdkInt: Int = Build.VERSION.SDK_INT
+): SystemBarColors = SystemBarColors(
+    decorBackgroundColor = colors.background,
+    statusBarColor = colors.surface,
+    navigationBarColor = if (!colors.isDark && sdkInt < Build.VERSION_CODES.O_MR1) {
+        colors.border
+    } else {
+        colors.background
+    },
+    isLightStatusBars = !colors.isDark,
+    isLightNavigationBars = !colors.isDark
+)
+
+@Composable
+fun PdfReaderTheme(
+    themeMode: AppThemeMode,
+    content: @Composable () -> Unit
+) {
+    PdfReaderTheme(
+        darkTheme = themeMode.resolveDarkTheme(isSystemInDarkTheme()),
+        content = content
+    )
+}
+
 @Composable
 fun PdfReaderTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val neoColors = if (darkTheme) MochaDarkNeobrutalismColors else LightNeobrutalismColors
+    val neoColors = resolveNeobrutalismColors(darkTheme = darkTheme)
     val colorScheme = neoColors.toMaterialColorScheme()
 
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val systemBarColors = resolveSystemBarColors(neoColors)
         SideEffect {
             val window = view.context.findActivity()?.window ?: return@SideEffect
+            window.decorView.setBackgroundColor(systemBarColors.decorBackgroundColor.toArgb())
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 @Suppress("DEPRECATION")
-                window.statusBarColor = neoColors.surface.toArgb()
+                window.statusBarColor = systemBarColors.statusBarColor.toArgb()
                 @Suppress("DEPRECATION")
-                window.navigationBarColor = if (!darkTheme && Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-                    neoColors.border.toArgb()
-                } else {
-                    neoColors.background.toArgb()
-                }
+                window.navigationBarColor = systemBarColors.navigationBarColor.toArgb()
             }
             val insetsController = WindowCompat.getInsetsController(window, view)
-            insetsController.isAppearanceLightStatusBars = !darkTheme
-            insetsController.isAppearanceLightNavigationBars = !darkTheme
+            insetsController.isAppearanceLightStatusBars = systemBarColors.isLightStatusBars
+            insetsController.isAppearanceLightNavigationBars = systemBarColors.isLightNavigationBars
         }
     }
 

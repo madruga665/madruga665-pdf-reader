@@ -2,6 +2,7 @@ package com.madruga665.pdfreader.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.madruga665.pdfreader.core.model.AppThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -134,6 +135,88 @@ class NeobrutalismThemeContractTest {
                 assertTrue("Folder accent must be in allowed palette", first in allowed)
             }
         }
+    }
+
+    @Test
+    fun resolveNeobrutalismColors_mapsAllAppThemeModesAndSystemStatesDeterministically() {
+        assertEquals(
+            LightNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.SYSTEM, isSystemInDarkTheme = false)
+        )
+        assertEquals(
+            MochaDarkNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.SYSTEM, isSystemInDarkTheme = true)
+        )
+        assertEquals(
+            LightNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.LIGHT, isSystemInDarkTheme = false)
+        )
+        assertEquals(
+            LightNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.LIGHT, isSystemInDarkTheme = true)
+        )
+        assertEquals(
+            MochaDarkNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.DARK, isSystemInDarkTheme = false)
+        )
+        assertEquals(
+            MochaDarkNeobrutalismColors,
+            resolveNeobrutalismColors(themeMode = AppThemeMode.DARK, isSystemInDarkTheme = true)
+        )
+    }
+
+    @Test
+    fun resolveNeobrutalismColors_defaultModeFollowsSystemTheme() {
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.DEFAULT)
+        assertFalse(
+            resolveNeobrutalismColors(
+                themeMode = AppThemeMode.DEFAULT,
+                isSystemInDarkTheme = false
+            ).isDark
+        )
+        assertTrue(
+            resolveNeobrutalismColors(
+                themeMode = AppThemeMode.DEFAULT,
+                isSystemInDarkTheme = true
+            ).isDark
+        )
+    }
+
+    @Test
+    fun resolveNeobrutalismColors_booleanOverloadMatchesExactPalettes() {
+        assertEquals(LightNeobrutalismColors, resolveNeobrutalismColors(darkTheme = false))
+        assertEquals(MochaDarkNeobrutalismColors, resolveNeobrutalismColors(darkTheme = true))
+    }
+
+    @Test
+    fun resolveSystemBarColors_updatesDecorAndBarsImmediatelyForLightAndDarkPalettes() {
+        val lightBarsApi34 = resolveSystemBarColors(
+            colors = resolveNeobrutalismColors(AppThemeMode.LIGHT, isSystemInDarkTheme = true),
+            sdkInt = 34
+        )
+        assertEquals(LightNeobrutalismColors.background, lightBarsApi34.decorBackgroundColor)
+        assertEquals(LightNeobrutalismColors.surface, lightBarsApi34.statusBarColor)
+        assertEquals(LightNeobrutalismColors.background, lightBarsApi34.navigationBarColor)
+        assertTrue(lightBarsApi34.isLightStatusBars)
+        assertTrue(lightBarsApi34.isLightNavigationBars)
+
+        val lightBarsApi26 = resolveSystemBarColors(
+            colors = LightNeobrutalismColors,
+            sdkInt = 26
+        )
+        assertEquals(LightNeobrutalismColors.border, lightBarsApi26.navigationBarColor)
+        assertTrue(lightBarsApi26.isLightStatusBars)
+        assertTrue(lightBarsApi26.isLightNavigationBars)
+
+        val darkBarsApi34 = resolveSystemBarColors(
+            colors = resolveNeobrutalismColors(AppThemeMode.DARK, isSystemInDarkTheme = false),
+            sdkInt = 34
+        )
+        assertEquals(MochaDarkNeobrutalismColors.background, darkBarsApi34.decorBackgroundColor)
+        assertEquals(MochaDarkNeobrutalismColors.surface, darkBarsApi34.statusBarColor)
+        assertEquals(MochaDarkNeobrutalismColors.background, darkBarsApi34.navigationBarColor)
+        assertFalse(darkBarsApi34.isLightStatusBars)
+        assertFalse(darkBarsApi34.isLightNavigationBars)
     }
 
     @Test
