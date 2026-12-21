@@ -92,7 +92,8 @@ class SqliteBackupRepository(
             favoriteFolders = merged.favoriteFolders,
             nowMillis = now,
             annotations = merged.annotations,
-            themeMode = merged.themeMode
+            themeMode = merged.themeMode,
+            musicConfigs = merged.musicConfigs
         )
         Result.success(
             BackupRestoreResult(
@@ -121,7 +122,8 @@ class SqliteBackupRepository(
             documents = documents,
             favoriteFolders = folders,
             annotations = annotations,
-            themeMode = themeMode
+            themeMode = themeMode,
+            musicConfigs = documentStore.getAllMusicConfigsSnapshot()
         )
     }
 

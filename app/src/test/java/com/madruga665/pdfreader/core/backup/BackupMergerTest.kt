@@ -8,6 +8,8 @@ import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -616,4 +618,108 @@ class BackupMergerTest {
         createdAt = createdAt,
         updatedAt = updatedAt
     )
+
+    private fun musicConfig(documentId: String, updatedAt: Long, durationSeconds: Int = 180) = PdfMusicConfig(
+        documentId = documentId,
+        activeMode = MusicScrollMode.DURATION,
+        durationSeconds = durationSeconds,
+        createdAt = 1000L,
+        updatedAt = updatedAt
+    )
+
+    private fun doc(id: String, uri: String, lastAccessedAt: Long) = PdfDocumentRecord.createSanitized(
+        id = id,
+        documentUri = uri,
+        fileName = "$id.pdf",
+        pageCount = 4,
+        lastAccessedAt = lastAccessedAt
+    )
+
+    @Test
+    fun replaceMode_usesOnlyIncomingMusicConfigsRemappedAndFiltered() {
+        val local = BackupPayload(
+            exportedAt = 1000L,
+            appVersion = "1.0.0",
+            documents = listOf(doc("local-id", "content://pdf/local", 5000L)),
+            musicConfigs = listOf(musicConfig("local-id", 9000L))
+        )
+        val incoming = BackupPayload(
+            exportedAt = 2000L,
+            appVersion = "1.0.0",
+            documents = listOf(
+                doc("kept-id", "content://pdf/shared", 3000L),
+                doc("dup-id", "content://pdf/shared", 2000L)
+            ),
+            musicConfigs = listOf(
+                musicConfig("dup-id", 2500L, durationSeconds = 90),
+                musicConfig("ghost-id", 2500L)
+            )
+        )
+
+        val result = BackupMerger.merge(local, incoming, RestoreMode.REPLACE)
+
+        assertEquals(listOf(musicConfig("kept-id", 2500L, durationSeconds = 90)), result.musicConfigs)
+    }
+
+    @Test
+    fun mergeMode_mergesMusicConfigsThroughDocumentIdRemapByUri() {
+        val local = BackupPayload(
+            exportedAt = 1000L,
+            appVersion = "1.0.0",
+            documents = listOf(
+                doc("local-shared", "content://pdf/shared", 5000L),
+                doc("local-only", "content://pdf/local-only", 4000L),
+                doc("local-tie", "content://pdf/tie", 4000L)
+            ),
+            musicConfigs = listOf(
+                musicConfig("local-shared", 2000L, durationSeconds = 100),
+                musicConfig("local-only", 2000L, durationSeconds = 110),
+                musicConfig("local-tie", 3000L, durationSeconds = 120)
+            )
+        )
+        val incoming = BackupPayload(
+            exportedAt = 2000L,
+            appVersion = "1.0.0",
+            documents = listOf(
+                doc("backup-shared", "content://pdf/shared", 1000L),
+                doc("backup-new", "content://pdf/new", 1000L),
+                doc("backup-tie", "content://pdf/tie", 1000L)
+            ),
+            musicConfigs = listOf(
+                musicConfig("backup-shared", 3000L, durationSeconds = 200),
+                musicConfig("backup-new", 1500L, durationSeconds = 210),
+                musicConfig("backup-tie", 3000L, durationSeconds = 220),
+                musicConfig("ghost-id", 9000L)
+            )
+        )
+
+        val result = BackupMerger.merge(local, incoming, RestoreMode.MERGE)
+
+        assertEquals(
+            setOf(
+                musicConfig("local-shared", 3000L, durationSeconds = 200),
+                musicConfig("local-only", 2000L, durationSeconds = 110),
+                musicConfig("local-tie", 3000L, durationSeconds = 120),
+                musicConfig("backup-new", 1500L, durationSeconds = 210)
+            ),
+            result.musicConfigs.toSet()
+        )
+        assertEquals(4, result.musicConfigs.size)
+        assertEquals(4, result.toSummary().musicConfigsCount)
+    }
+
+    @Test
+    fun mergeMode_withLegacyBackupWithoutMusicConfigs_preservesLocalMusicConfigs() {
+        val local = BackupPayload(
+            exportedAt = 1000L,
+            appVersion = "1.0.0",
+            documents = listOf(doc("local-id", "content://pdf/local", 5000L)),
+            musicConfigs = listOf(musicConfig("local-id", 2000L))
+        )
+        val incoming = BackupPayload(schemaVersion = 2, exportedAt = 2000L, appVersion = "1.0.0")
+
+        val result = BackupMerger.merge(local, incoming, RestoreMode.MERGE)
+
+        assertEquals(listOf(musicConfig("local-id", 2000L)), result.musicConfigs)
+    }
 }

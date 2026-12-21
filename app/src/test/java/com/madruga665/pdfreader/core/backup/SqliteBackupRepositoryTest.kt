@@ -14,8 +14,12 @@ import com.madruga665.pdfreader.core.database.SqliteDriver
 import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.music.MeasureInputMode
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
+import com.madruga665.pdfreader.core.storage.SqliteMusicConfigRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -671,6 +675,90 @@ class SqliteBackupRepositoryTest {
         ): Result<T> = delegate.withReadOnlyExternalDatabase(sourceFile, block)
 
         override fun close() = delegate.close()
+    }
+
+    private fun durationConfig(documentId: String, seconds: Int, updatedAt: Long) = PdfMusicConfig(
+        documentId = documentId,
+        activeMode = MusicScrollMode.DURATION,
+        durationSeconds = seconds,
+        createdAt = 1000L,
+        updatedAt = updatedAt
+    )
+
+    @Test
+    fun `export alter and restore REPLACE returns music configs to backup state`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val docA = store.registerOrOpenDocument("content://pdf/a.pdf", "a.pdf", 4, 1000L)
+        val docB = store.registerOrOpenDocument("content://pdf/b.pdf", "b.pdf", 4, 1000L)
+        val configA = durationConfig(docA.id, 100, 2000L)
+        val configB = PdfMusicConfig(
+            documentId = docB.id,
+            activeMode = MusicScrollMode.BPM,
+            bpm = 120.0,
+            beatsPerBar = 4.0,
+            timeSignatureLabel = "4/4",
+            measureInputMode = MeasureInputMode.BARS_PER_PAGE,
+            barsPerPage = 12.5,
+            createdAt = 1000L,
+            updatedAt = 2000L
+        )
+        musicRepo.upsert(configA)
+        musicRepo.upsert(configB)
+
+        val exportResult = repository.exportBackup("content://saf/music_backup.db").getOrThrow()
+        assertEquals(2, exportResult.summary.musicConfigsCount)
+
+        musicRepo.upsert(durationConfig(docA.id, 300, 5000L))
+        musicRepo.delete(docB.id)
+        val docC = store.registerOrOpenDocument("content://pdf/c.pdf", "c.pdf", 4, 1000L)
+        musicRepo.upsert(durationConfig(docC.id, 60, 5000L))
+
+        val parsed = repository.previewBackup("content://saf/music_backup.db") as BackupParseResult.Success
+        assertEquals(2, parsed.summary.musicConfigsCount)
+
+        val restoreResult = repository.restoreBackup(parsed.payload, RestoreMode.REPLACE).getOrThrow()
+
+        assertEquals(2, restoreResult.summary.musicConfigsCount)
+        assertEquals(setOf(configA, configB), musicRepo.getAllSnapshot().toSet())
+        assertEquals(2, musicRepo.getAllSnapshot().size)
+    }
+
+    @Test
+    fun `restore MERGE incorporates missing or newer music configs without duplicating`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val docA = store.registerOrOpenDocument("content://pdf/a.pdf", "a.pdf", 4, 1000L)
+        val docB = store.registerOrOpenDocument("content://pdf/b.pdf", "b.pdf", 4, 1000L)
+        val docD = store.registerOrOpenDocument("content://pdf/d.pdf", "d.pdf", 4, 1000L)
+        musicRepo.upsert(durationConfig(docA.id, 100, 2000L))
+        musicRepo.upsert(durationConfig(docB.id, 150, 2000L))
+        musicRepo.upsert(durationConfig(docD.id, 200, 2000L))
+        repository.exportBackup("content://saf/merge_backup.db").getOrThrow()
+
+        musicRepo.upsert(durationConfig(docA.id, 90, 1500L))
+        musicRepo.delete(docB.id)
+        val newerLocalD = durationConfig(docD.id, 250, 6000L)
+        musicRepo.upsert(newerLocalD)
+        val docC = store.registerOrOpenDocument("content://pdf/c.pdf", "c.pdf", 4, 1000L)
+        val localOnlyC = durationConfig(docC.id, 60, 5000L)
+        musicRepo.upsert(localOnlyC)
+
+        val parsed = repository.previewBackup("content://saf/merge_backup.db") as BackupParseResult.Success
+        val mergeResult = repository.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+
+        val expected = setOf(
+            durationConfig(docA.id, 100, 2000L),
+            durationConfig(docB.id, 150, 2000L),
+            newerLocalD,
+            localOnlyC
+        )
+        val restored = musicRepo.getAllSnapshot()
+        assertEquals(expected, restored.toSet())
+        assertEquals(4, restored.size)
+        assertEquals(4, mergeResult.summary.musicConfigsCount)
+
+        val mergedAgain = repository.restoreBackup(parsed.payload, RestoreMode.MERGE).getOrThrow()
+        assertEquals(4, mergedAgain.summary.musicConfigsCount)
+        assertEquals(expected, musicRepo.getAllSnapshot().toSet())
     }
 
     private class FakeBackupFileGateway(
