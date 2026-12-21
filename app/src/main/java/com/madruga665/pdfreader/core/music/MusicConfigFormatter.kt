@@ -1,5 +1,6 @@
 package com.madruga665.pdfreader.core.music
 
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -21,6 +22,11 @@ object MusicConfigFormatter {
             MusicScrollMode.MANUAL -> null
         }
     }
+
+    fun formatPreviewSpeed(pxPerSec: Float): String = String.format(Locale.US, "%.1f px/s", pxPerSec)
+
+    fun formatEffectiveBars(bars: Double): String =
+        if (bars % 1.0 == 0.0) bars.toLong().toString() else String.format(Locale.US, "%.1f", bars)
 
     fun formatNumber(value: Double): String =
         if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()

@@ -200,6 +200,7 @@ fun RestorePreviewDialog(
                 SummaryRow("Documentos recentes", "${preview.summary.recentsCount}")
                 SummaryRow("Pastas favoritas", "${preview.summary.favoriteFoldersCount}")
                 SummaryRow("Anotações salvas", "${preview.summary.annotationsCount}")
+                SummaryRow("Configurações musicais", "${preview.summary.musicConfigsCount}")
             }
 
             HorizontalDivider(

@@ -47,4 +47,17 @@ class MusicConfigFormatterTest {
         assertNull(MusicConfigFormatter.badgeText(config(MusicScrollMode.BPM), null))
         assertNull(MusicConfigFormatter.badgeText(config(MusicScrollMode.DURATION), null))
     }
+
+    @Test
+    fun formatPreviewSpeed_usesOneDecimal() {
+        assertEquals("26.7 px/s", MusicConfigFormatter.formatPreviewSpeed(26.67f))
+        assertEquals("37.5 px/s", MusicConfigFormatter.formatPreviewSpeed(37.5f))
+        assertEquals("30.0 px/s", MusicConfigFormatter.formatPreviewSpeed(30.0f))
+    }
+
+    @Test
+    fun formatEffectiveBars_omitsDecimalForWholeNumbers() {
+        assertEquals("48", MusicConfigFormatter.formatEffectiveBars(48.0))
+        assertEquals("12.5", MusicConfigFormatter.formatEffectiveBars(12.5))
+    }
 }
