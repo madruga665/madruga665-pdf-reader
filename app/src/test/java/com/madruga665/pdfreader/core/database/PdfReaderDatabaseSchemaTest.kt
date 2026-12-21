@@ -14,7 +14,7 @@ class PdfReaderDatabaseSchemaTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `creates all required tables indices and sets user_version to 2`() = runTest {
+    fun `creates all required tables indices and sets user_version to 3`() = runTest {
         val dbFile = tempFolder.newFile("schema_test.db")
         JdbcSqliteDriver(dbFile).use { driver ->
             driver.withConnection { conn ->
@@ -22,7 +22,7 @@ class PdfReaderDatabaseSchemaTest {
                     assertTrue(cursor.moveToNext())
                     cursor.getInt(0)
                 }
-                assertEquals(2, PdfReaderDatabaseSchema.SCHEMA_VERSION)
+                assertEquals(3, PdfReaderDatabaseSchema.SCHEMA_VERSION)
                 assertEquals(PdfReaderDatabaseSchema.SCHEMA_VERSION, userVersion)
 
                 val tables = mutableSetOf<String>()
@@ -352,4 +352,155 @@ class PdfReaderDatabaseSchemaTest {
             }
         }
     }
+
+    @Test
+    fun `migrates populated v2 database to v3 without losing data`() = runTest {
+        val dbFile = tempFolder.newFile("migrate_v2_to_v3.db")
+        JdbcSqliteDriver(dbFile, initializeSchema = false).use { driver ->
+            driver.withConnection { conn ->
+                (PdfReaderDatabaseSchema.V1_DDL_STATEMENTS + PdfReaderDatabaseSchema.V2_DDL_STATEMENTS).forEach { sql ->
+                    conn.execSQL(sql)
+                }
+                conn.execSQL("PRAGMA user_version = 2")
+
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('v2-doc', 'content://doc/v2.pdf', 'v2.pdf', 12, 4, 0.4, 2.0, 120.0, 150.0, 5000, 1, 1, 1000, 5000)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    """INSERT INTO pdf_annotations VALUES ('ann-1', 'v2-doc', 2, 'PEN', -16777216, 0.01, 1.0, '{"points":[]}', 0, 6000, 6000)"""
+                )
+                conn.execSQL(
+                    """
+                    INSERT INTO favorite_folders (
+                        tree_uri, display_name, path_summary, pinned_timestamp, cached_file_count
+                    ) VALUES ('content://tree/scores', 'Scores', 'primary:Scores', 4000, 3)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?)",
+                    arrayOf(PdfReaderDatabaseSchema.SETTING_THEME_MODE, "dark")
+                )
+
+                PdfReaderDatabaseSchema.migrateSchema(conn, oldVersion = 2, newVersion = 3)
+                PdfReaderDatabaseSchema.migrateSchema(conn, oldVersion = 2, newVersion = 3)
+
+                val userVersion = conn.rawQuery("PRAGMA user_version").use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    cursor.getInt(0)
+                }
+                assertEquals(3, userVersion)
+
+                conn.rawQuery(
+                    "SELECT file_name, current_page_index, custom_default_speed_px_per_sec, zoom_scale FROM pdf_documents WHERE id = 'v2-doc'"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    assertEquals("v2.pdf", cursor.getString(0))
+                    assertEquals(4, cursor.getInt(1))
+                    assertEquals(150.0f, cursor.getFloatOrNull(2) ?: 0f, 0.001f)
+                    assertEquals(2.0, cursor.getDouble(3), 0.001)
+                }
+                assertEquals(1, countRows(conn, "pdf_annotations"))
+                assertEquals(1, countRows(conn, "favorite_folders"))
+                conn.rawQuery(
+                    "SELECT value FROM app_settings WHERE key = ?",
+                    arrayOf(PdfReaderDatabaseSchema.SETTING_THEME_MODE)
+                ).use { cursor ->
+                    assertTrue(cursor.moveToNext())
+                    assertEquals("dark", cursor.getString(0))
+                }
+
+                val tables = mutableSetOf<String>()
+                conn.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'").use { cursor ->
+                    while (cursor.moveToNext()) tables.add(cursor.getString(0))
+                }
+                assertTrue(tables.contains(PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS))
+                assertEquals(0, countRows(conn, PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS))
+
+                val musicColumns = mutableSetOf<String>()
+                conn.rawQuery("PRAGMA table_info(${PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS})").use { cursor ->
+                    while (cursor.moveToNext()) musicColumns.add(cursor.getString(1))
+                }
+                assertEquals(PdfReaderDatabaseSchema.REQUIRED_PDF_MUSIC_CONFIGS_COLUMNS, musicColumns)
+            }
+        }
+    }
+
+    @Test
+    fun `required tables for version 3 include pdf_music_configs`() {
+        assertTrue(
+            PdfReaderDatabaseSchema.requiredTablesForVersion(3)
+                .contains(PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS)
+        )
+        assertTrue(
+            !PdfReaderDatabaseSchema.requiredTablesForVersion(2)
+                .contains(PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS)
+        )
+        assertTrue(PdfReaderDatabaseSchema.REQUIRED_TABLES.contains(PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS))
+    }
+
+    @Test
+    fun `pdf_music_configs cascades on document delete and enforces checks`() = runTest {
+        val dbFile = tempFolder.newFile("music_configs.db")
+        JdbcSqliteDriver(dbFile).use { driver ->
+            driver.withConnection { conn ->
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_documents (
+                        id, document_uri, file_name, page_count, current_page_index,
+                        normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+                        custom_default_speed_px_per_sec, last_accessed_at,
+                        is_in_recents, is_available, created_at, updated_at
+                    ) VALUES ('doc-a', 'content://doc/a.pdf', 'a.pdf', 3, 0, 0.0, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+                    """.trimIndent()
+                )
+                conn.execSQL(
+                    """
+                    INSERT INTO pdf_music_configs (
+                        document_id, active_mode, bpm, beats_per_bar, time_signature_label,
+                        measure_input_mode, total_bars, bars_per_page, duration_seconds, created_at, updated_at
+                    ) VALUES ('doc-a', 'BPM', 120.0, 4.0, '4/4', 'TOTAL_BARS', 90, NULL, NULL, 1000, 1000)
+                    """.trimIndent()
+                )
+                assertEquals(1, countRows(conn, PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS))
+
+                val invalidInserts = listOf(
+                    "('doc-a', 'BPM', 10.0, 4.0, NULL, 'TOTAL_BARS', 90, NULL, NULL, 1, 1)",
+                    "('doc-a', 'OTHER', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, 1)",
+                    "('doc-a', 'DURATION', NULL, NULL, NULL, NULL, NULL, NULL, 4, 1, 1)",
+                    "('doc-a', 'BPM', 120.0, 4.0, NULL, 'BARS_PER_PAGE', NULL, 0.0, NULL, 1, 1)",
+                    "('missing-doc', 'MANUAL', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, 1)"
+                )
+                for (values in invalidInserts) {
+                    try {
+                        conn.execSQL(
+                            """
+                            INSERT OR REPLACE INTO pdf_music_configs (
+                                document_id, active_mode, bpm, beats_per_bar, time_signature_label,
+                                measure_input_mode, total_bars, bars_per_page, duration_seconds, created_at, updated_at
+                            ) VALUES $values
+                            """.trimIndent()
+                        )
+                        fail("Expected constraint failure for $values")
+                    } catch (_: Exception) {
+                    }
+                }
+
+                conn.execSQL("DELETE FROM pdf_documents WHERE id = 'doc-a'")
+                assertEquals(0, countRows(conn, PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS))
+            }
+        }
+    }
+
+    private fun countRows(conn: SqliteConnection, table: String): Int =
+        conn.rawQuery("SELECT COUNT(*) FROM $table").use { cursor ->
+            assertTrue(cursor.moveToNext())
+            cursor.getInt(0)
+        }
 }

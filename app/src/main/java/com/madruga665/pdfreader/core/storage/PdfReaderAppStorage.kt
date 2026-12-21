@@ -16,6 +16,7 @@ import com.madruga665.pdfreader.core.home.FavoriteFoldersRepository
 import com.madruga665.pdfreader.core.home.RecentsRepository
 import com.madruga665.pdfreader.core.home.SqliteFavoriteFoldersRepository
 import com.madruga665.pdfreader.core.home.SqliteRecentsRepository
+import com.madruga665.pdfreader.core.music.MusicConfigRepository
 import com.madruga665.pdfreader.core.settings.ThemePreferencesRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,10 @@ class PdfReaderAppStorage private constructor(
         database = appDatabase,
         awaitReady = { migrationReady.await() },
         changeSignal = annotationChangeSignal
+    )
+    val musicConfigRepository: MusicConfigRepository = SqliteMusicConfigRepository(
+        database = appDatabase,
+        awaitReady = { migrationReady.await() }
     )
     val annotatedPdfExporter: AnnotatedPdfExporter = AndroidAnnotatedPdfExporter(
         context = appContext,

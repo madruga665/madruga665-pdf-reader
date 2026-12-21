@@ -50,6 +50,7 @@ fun SpeedSelectorControl(
     savedSpeedPxPerSec: Float? = null,
     onSaveCurrentSpeedAsDefault: (() -> Unit)? = null,
     onResetSpeedToDefault: (() -> Unit)? = null,
+    musicBadgeText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = NeobrutalismTheme.colors
@@ -61,6 +62,11 @@ fun SpeedSelectorControl(
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (musicBadgeText != null) {
+            MusicModeBadge(text = musicBadgeText)
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         // Preset Chips
         Row(
             modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,9 @@
 package com.madruga665.pdfreader.ui.components
 
+import androidx.compose.material.icons.filled.MusicNote
+import com.madruga665.pdfreader.core.music.MusicConfigFormatter
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.ui.reader.PdfMusicConfigLayoutSpec
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -151,6 +155,10 @@ fun AdaptiveReaderScaffold(
     val topBarButtonSize = if (isCompact) 36.dp else 40.dp
     val topBarIconSize = if (isCompact) 18.dp else 20.dp
     val topBarActionsSpacing = if (isCompact) 6.dp else 8.dp
+    val musicState = viewState.musicConfig
+    val musicBadgeText = musicState.savedConfig?.let {
+        MusicConfigFormatter.badgeText(it, musicState.appliedResult?.appliedSpeedPxPerSec)
+    }
 
     Scaffold(
         containerColor = colors.readerViewportBackground,
@@ -228,6 +236,27 @@ fun AdaptiveReaderScaffold(
                                 )
                             }
                             if (viewState.document != null) {
+                                NeobrutalistIconButton(
+                                    onClick = { onIntent(ReaderIntent.OpenMusicConfig) },
+                                    containerColor = if (musicState.activeMode != MusicScrollMode.MANUAL) {
+                                        colors.accentBlue
+                                    } else {
+                                        colors.surface
+                                    },
+                                    contentColor = if (musicState.activeMode != MusicScrollMode.MANUAL) {
+                                        colors.onAccent
+                                    } else {
+                                        colors.onSurface
+                                    },
+                                    size = topBarButtonSize,
+                                    modifier = Modifier.testTag("pdf_music_config_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MusicNote,
+                                        contentDescription = "Configurações do PDF",
+                                        modifier = Modifier.size(topBarIconSize)
+                                    )
+                                }
                                 NeobrutalistIconButton(
                                     onClick = { onIntent(ReaderIntent.ToggleAnnotationToolbar) },
                                     containerColor = if (annotations.isToolbarVisible) {
@@ -389,7 +418,8 @@ fun AdaptiveReaderScaffold(
                                 onPresetSelect = { onIntent(ReaderIntent.SelectPreset(it)) },
                                 savedSpeedPxPerSec = viewState.documentSavedSpeedPxPerSec,
                                 onSaveCurrentSpeedAsDefault = { onIntent(ReaderIntent.SaveCurrentSpeedAsDocumentDefault) },
-                                onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) }
+                                onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) },
+                                musicBadgeText = musicBadgeText
                             )
                         }
 
@@ -426,6 +456,9 @@ fun AdaptiveReaderScaffold(
                                     onPageChanged = { onIntent(ReaderIntent.PageChanged(it)) },
                                     onScrollProgressChanged = { onIntent(ReaderIntent.ScrollProgressChanged(it)) },
                                     onZoomScaleChanged = { onIntent(ReaderIntent.SetZoomScale(it)) },
+                                    onViewportGeometryChanged = { widthPx, heightPx, spacingPx ->
+                                        onIntent(ReaderIntent.ViewportGeometryChanged(widthPx, heightPx, spacingPx))
+                                    },
                                     onTap = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
                                     onEndOfDocument = { onIntent(ReaderIntent.EndOfDocumentReached) },
                                     annotationState = annotations,
@@ -486,6 +519,9 @@ fun AdaptiveReaderScaffold(
                                 onPageChanged = { onIntent(ReaderIntent.PageChanged(it)) },
                                 onScrollProgressChanged = { onIntent(ReaderIntent.ScrollProgressChanged(it)) },
                                 onZoomScaleChanged = { onIntent(ReaderIntent.SetZoomScale(it)) },
+                                    onViewportGeometryChanged = { widthPx, heightPx, spacingPx ->
+                                        onIntent(ReaderIntent.ViewportGeometryChanged(widthPx, heightPx, spacingPx))
+                                    },
                                 onTap = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
                                 onEndOfDocument = { onIntent(ReaderIntent.EndOfDocumentReached) },
                                 annotationState = annotations,
@@ -530,6 +566,7 @@ fun AdaptiveReaderScaffold(
                                 savedSpeedPxPerSec = viewState.documentSavedSpeedPxPerSec,
                                 onSaveCurrentSpeedAsDefault = { onIntent(ReaderIntent.SaveCurrentSpeedAsDocumentDefault) },
                                 onResetSpeedToDefault = { onIntent(ReaderIntent.ResetDocumentSpeedToDefault) },
+                                musicBadgeText = musicBadgeText,
                                 onDismiss = { onIntent(ReaderIntent.ToggleOverlayVisibility) },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -647,6 +684,17 @@ fun AdaptiveReaderScaffold(
                     annotationCount = annotations.annotationsForPage(pageIdx).size,
                     onConfirm = { onIntent(ReaderIntent.ConfirmClearCurrentPage) },
                     onDismiss = { onIntent(ReaderIntent.DismissClearCurrentPage) }
+                )
+            }
+
+            val musicDocument = viewState.document
+            if (musicState.isSheetOpen && musicDocument != null) {
+                PdfMusicConfigSheet(
+                    state = musicState,
+                    fileName = musicDocument.fileName,
+                    pageCount = viewState.totalPages,
+                    metrics = PdfMusicConfigLayoutSpec.metricsFor(windowWidthSizeClass),
+                    onIntent = onIntent
                 )
             }
 

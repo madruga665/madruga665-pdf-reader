@@ -26,6 +26,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.madruga665.pdfreader.core.annotations.NormalizedPoint
 import com.madruga665.pdfreader.core.annotations.ShapeKind
@@ -49,6 +51,7 @@ fun PdfDocumentViewport(
     onPageChanged: (Int) -> Unit,
     onScrollProgressChanged: (Float) -> Unit,
     onZoomScaleChanged: (Float) -> Unit = {},
+    onViewportGeometryChanged: (widthPx: Float, heightPx: Float, spacingPx: Float) -> Unit = { _, _, _ -> },
     onTap: () -> Unit,
     onEndOfDocument: () -> Unit,
     onUserTouchPause: () -> Unit = {},
@@ -81,6 +84,8 @@ fun PdfDocumentViewport(
 
     val latestFingerDrawingEnabled by rememberUpdatedState(annotationState.isFingerDrawingEnabled)
     val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnViewportGeometryChanged by rememberUpdatedState(onViewportGeometryChanged)
+    val pageSpacingPx = with(LocalDensity.current) { PAGE_SPACING.toPx() }
 
     // Track active page index only when it actually changes after initial restoration
     val firstVisibleItemIndex by remember(listState) {
@@ -142,6 +147,9 @@ fun PdfDocumentViewport(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onSizeChanged { size ->
+                latestOnViewportGeometryChanged(size.width.toFloat(), size.height.toFloat(), pageSpacingPx)
+            }
             .pointerInput(docKey, gestureCoordinator) {
                 // Track all pressed Touch pointers across the entire viewport (including margins at
                 // zoom < 1.0x and 8.dp page spacers) at Initial pass before child pages consume input
@@ -255,11 +263,13 @@ fun PdfDocumentViewport(
                     onEditTextNote = onEditTextNote,
                     onMoveTextNote = onMoveTextNote
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(PAGE_SPACING))
             }
         }
     }
 }
+
+private val PAGE_SPACING = 8.dp
 
 internal fun syncViewportTouchPointers(
     coordinator: AnnotationGestureCoordinatorState,

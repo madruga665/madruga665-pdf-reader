@@ -25,6 +25,19 @@ import com.madruga665.pdfreader.core.model.ReaderErrorState
 import com.madruga665.pdfreader.core.model.ReadingSession
 import com.madruga665.pdfreader.core.model.RecentDocument
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.music.MeasureInputMode
+import com.madruga665.pdfreader.core.music.MusicConfigDraft
+import com.madruga665.pdfreader.core.music.MusicConfigFormatter
+import com.madruga665.pdfreader.core.music.MusicConfigRepository
+import com.madruga665.pdfreader.core.music.MusicConfigValidator
+import com.madruga665.pdfreader.core.music.MusicScrollCalculator
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.core.music.MusicScrollResult
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
+import com.madruga665.pdfreader.core.music.ScrollGeometry
+import com.madruga665.pdfreader.core.music.ScrollableDistanceCalculator
+import com.madruga665.pdfreader.core.music.TapTempoCalculator
+import com.madruga665.pdfreader.core.music.TapTempoState
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
 import com.madruga665.pdfreader.core.storage.ReadingSessionStore
@@ -57,7 +70,8 @@ class ReaderViewModel(
     private val annotatedPdfExporter: AnnotatedPdfExporter? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val annotationPersistenceDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val annotationPersistenceDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val musicConfigRepository: MusicConfigRepository? = null
 ) : ViewModel() {
 
     private val _viewState = MutableStateFlow(ReaderViewState())
@@ -78,6 +92,8 @@ class ReaderViewModel(
     private val exportGeneration = AtomicLong(0L)
     private val suppressOverlayRevealOnAutoScrollPause = AtomicBoolean(false)
     private var lastLoadedUri: Uri? = null
+    private var musicPersistJob: Job? = null
+    private var manualSpeedRevision = 0L
 
     init {
         annotationPersistenceJob = if (annotationRepository != null) {
@@ -202,6 +218,15 @@ class ReaderViewModel(
             is ReaderIntent.DismissClearCurrentPage -> dismissClearCurrentPage()
             is ReaderIntent.RequestExportAnnotatedPdf -> requestExportAnnotatedPdf()
             is ReaderIntent.ExportAnnotatedPdfToUri -> exportAnnotatedPdfToUri(intent.targetUri)
+            is ReaderIntent.OpenMusicConfig -> openMusicConfig()
+            is ReaderIntent.DismissMusicConfig -> dismissMusicConfig()
+            is ReaderIntent.UpdateMusicConfigDraft -> updateMusicConfigDraft(intent.draft)
+            is ReaderIntent.TapTempo -> tapTempo()
+            is ReaderIntent.SaveMusicConfig -> saveMusicConfig()
+            is ReaderIntent.ReactivateMusicMode -> reactivateMusicMode(intent.mode)
+            is ReaderIntent.ClearMusicConfig -> clearMusicConfig()
+            is ReaderIntent.ViewportGeometryChanged ->
+                onViewportGeometryChanged(intent.widthPx, intent.heightPx, intent.pageSpacingPx)
         }
     }
 
@@ -244,6 +269,7 @@ class ReaderViewModel(
                     zoomScale = 1.0f,
                     documentSavedSpeedPxPerSec = null,
                     error = ReaderErrorState.None,
+                    musicConfig = ReaderMusicConfigState(geometry = current.musicConfig.geometry),
                     annotations = current.annotations.copy(
                         isFingerDrawingEnabled = false,
                         annotationsByPage = emptyMap(),
@@ -344,6 +370,14 @@ class ReaderViewModel(
                         currentCoroutineContext().ensureActive()
                         if (openDocumentGeneration.get() != generation) return@launch
 
+                        musicPersistJob?.join()
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        val loadedMusicConfig = loadMusicConfigSafely(resolvedActiveDocumentId)
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
                         autoScrollEngine.setVelocity(initialSpeed)
 
                         _viewState.update { current ->
@@ -359,6 +393,10 @@ class ReaderViewModel(
                                 currentSpeedPxPerSec = initialSpeed,
                                 documentSavedSpeedPxPerSec = resolvedCustomSpeed,
                                 error = ReaderErrorState.None,
+                                musicConfig = ReaderMusicConfigState(
+                                    savedConfig = loadedMusicConfig,
+                                    geometry = current.musicConfig.geometry?.copy(pageAspectRatios = doc.pageAspectRatios)
+                                ),
                                 annotations = current.annotations.copy(
                                     toolPreferences = loadedToolPreferences,
                                     isFingerDrawingEnabled = false,
@@ -372,6 +410,7 @@ class ReaderViewModel(
                                 )
                             )
                         }
+                        recalculateMusicSpeed()
                     },
                     onFailure = { error ->
                         if (error is CancellationException) throw error
@@ -1278,11 +1317,15 @@ class ReaderViewModel(
     }
 
     private fun setSpeed(speedPxPerSec: Float) {
+        manualSpeedRevision++
+        switchToManualIfMusical()
         autoScrollEngine.setVelocity(speedPxPerSec)
         persistSpeed(speedPxPerSec)
     }
 
     private fun selectPreset(preset: SpeedPreset) {
+        manualSpeedRevision++
+        switchToManualIfMusical()
         autoScrollEngine.setPreset(preset)
         if (preset != SpeedPreset.CUSTOM) {
             persistSpeed(preset.speedPxPerSec)
@@ -1349,6 +1392,227 @@ class ReaderViewModel(
     private fun setZoomScale(scale: Float) {
         _viewState.update { it.copy(zoomScale = scale.coerceIn(0.5f, 4.0f)) }
         saveCurrentProgress()
+        recalculateMusicSpeed()
+    }
+
+    private suspend fun loadMusicConfigSafely(documentId: String?): PdfMusicConfig? {
+        val repo = musicConfigRepository ?: return null
+        if (documentId.isNullOrBlank()) return null
+        return try {
+            repo.get(documentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updateMusicState(transform: (ReaderMusicConfigState) -> ReaderMusicConfigState) {
+        _viewState.update { it.copy(musicConfig = transform(it.musicConfig)) }
+    }
+
+    private fun currentScrollableDistance(): Double? {
+        val geometry = _viewState.value.musicConfig.geometry ?: return null
+        if (!geometry.isMeasured) return null
+        return ScrollableDistanceCalculator.scrollableDistancePx(geometry)
+    }
+
+    private fun recalculateMusicSpeed() {
+        val state = _viewState.value
+        val config = state.musicConfig.savedConfig
+        val distance = currentScrollableDistance()
+        val result: MusicScrollResult? =
+            if (config == null || config.activeMode == MusicScrollMode.MANUAL || distance == null) {
+                null
+            } else {
+                MusicScrollCalculator.compute(config, config.activeMode, state.totalPages, distance)
+            }
+        updateMusicState { it.copy(appliedResult = result) }
+        result?.appliedSpeedPxPerSec?.let(autoScrollEngine::setComputedVelocity)
+    }
+
+    private fun refreshMusicPreview() {
+        val state = _viewState.value
+        val music = state.musicConfig
+        val distance = currentScrollableDistance()
+        val config = MusicConfigValidator.toConfig(
+            draft = music.draft,
+            documentId = state.activeDocumentId?.takeIf { it.isNotBlank() } ?: PREVIEW_DOCUMENT_ID,
+            existing = music.savedConfig,
+            nowMillis = clock().coerceAtLeast(1L)
+        )
+        val preview = if (config == null || distance == null) {
+            null
+        } else {
+            MusicScrollCalculator.compute(config, music.draft.selectedMode, state.totalPages, distance)
+        }
+        updateMusicState { it.copy(preview = preview) }
+    }
+
+    private fun onViewportGeometryChanged(widthPx: Float, heightPx: Float, pageSpacingPx: Float) {
+        val ratios = _viewState.value.document?.pageAspectRatios.orEmpty()
+        val geometry = ScrollGeometry(widthPx, heightPx, pageSpacingPx, ratios)
+        if (geometry == _viewState.value.musicConfig.geometry) return
+        updateMusicState { it.copy(geometry = geometry) }
+        recalculateMusicSpeed()
+        if (_viewState.value.musicConfig.isSheetOpen) refreshMusicPreview()
+    }
+
+    private fun openMusicConfig() {
+        if (_viewState.value.document == null) return
+        updateMusicState {
+            it.copy(
+                isSheetOpen = true,
+                draft = draftFrom(it.savedConfig),
+                fieldErrors = emptyMap(),
+                tapTempo = TapTempoState()
+            )
+        }
+        refreshMusicPreview()
+    }
+
+    private fun dismissMusicConfig() {
+        updateMusicState {
+            it.copy(isSheetOpen = false, fieldErrors = emptyMap(), preview = null, tapTempo = TapTempoState())
+        }
+    }
+
+    private fun updateMusicConfigDraft(draft: MusicConfigDraft) {
+        updateMusicState { it.copy(draft = draft, fieldErrors = MusicConfigValidator.validate(draft)) }
+        refreshMusicPreview()
+    }
+
+    private fun tapTempo() {
+        val tapState = TapTempoCalculator.tap(_viewState.value.musicConfig.tapTempo, clock())
+        updateMusicState { music ->
+            val draft = tapState.bpm?.let { music.draft.copy(bpmText = it.toString()) } ?: music.draft
+            music.copy(
+                tapTempo = tapState,
+                draft = draft,
+                fieldErrors = if (tapState.bpm != null) MusicConfigValidator.validate(draft) else music.fieldErrors
+            )
+        }
+        refreshMusicPreview()
+    }
+
+    private fun saveMusicConfig() {
+        val state = _viewState.value
+        val docId = state.activeDocumentId?.takeIf { it.isNotBlank() } ?: return
+        val draft = state.musicConfig.draft
+        val errors = MusicConfigValidator.validate(draft)
+        if (errors.isNotEmpty()) {
+            updateMusicState { it.copy(fieldErrors = errors) }
+            return
+        }
+        val config = MusicConfigValidator.toConfig(draft, docId, state.musicConfig.savedConfig, clock()) ?: return
+        updateMusicState {
+            it.copy(
+                savedConfig = config,
+                isSheetOpen = false,
+                fieldErrors = emptyMap(),
+                preview = null,
+                tapTempo = TapTempoState()
+            )
+        }
+        recalculateMusicSpeed()
+        persistMusicChange(ReaderSideEffect.MusicConfigSaved) { it.upsert(config) }
+    }
+
+    private fun reactivateMusicMode(mode: MusicScrollMode) {
+        val config = _viewState.value.musicConfig.savedConfig ?: return
+        val hasParameters = when (mode) {
+            MusicScrollMode.BPM -> config.hasBpmParameters
+            MusicScrollMode.DURATION -> config.hasDurationParameters
+            MusicScrollMode.MANUAL -> false
+        }
+        if (!hasParameters) return
+        val now = clock()
+        updateMusicState {
+            it.copy(
+                savedConfig = config.copy(activeMode = mode, updatedAt = now),
+                isSheetOpen = false,
+                preview = null,
+                tapTempo = TapTempoState()
+            )
+        }
+        recalculateMusicSpeed()
+        persistMusicChange(null) { it.setActiveMode(config.documentId, mode, now) }
+    }
+
+    private fun clearMusicConfig() {
+        val state = _viewState.value
+        val config = state.musicConfig.savedConfig
+        updateMusicState { ReaderMusicConfigState(geometry = it.geometry) }
+        val generation = openDocumentGeneration.get()
+        val docId = state.activeDocumentId
+        val revision = manualSpeedRevision
+        viewModelScope.launch {
+            val fallback = state.documentSavedSpeedPxPerSec
+                ?: sessionStore.getGlobalDefaultSpeed().firstOrNull()
+                ?: SpeedPreset.MEDIUM.speedPxPerSec
+            val current = _viewState.value
+            if (openDocumentGeneration.get() != generation) return@launch
+            if (current.activeDocumentId != docId) return@launch
+            if (current.musicConfig.savedConfig != null) return@launch
+            if (manualSpeedRevision != revision) return@launch
+            autoScrollEngine.setVelocity(fallback)
+        }
+        if (config != null) {
+            persistMusicChange(
+                ReaderSideEffect.MusicConfigCleared,
+                errorMessage = "Não foi possível limpar a configuração musical."
+            ) { it.delete(config.documentId) }
+        }
+    }
+
+    private fun switchToManualIfMusical() {
+        val config = _viewState.value.musicConfig.savedConfig ?: return
+        if (config.activeMode == MusicScrollMode.MANUAL) return
+        val now = clock()
+        updateMusicState { it.copy(savedConfig = config.copy(activeMode = MusicScrollMode.MANUAL, updatedAt = now), appliedResult = null) }
+        persistMusicChange(null) { it.setActiveMode(config.documentId, MusicScrollMode.MANUAL, now) }
+    }
+
+    private fun persistMusicChange(
+        successEffect: ReaderSideEffect?,
+        errorMessage: String = "Não foi possível salvar a configuração musical.",
+        operation: suspend (MusicConfigRepository) -> Unit
+    ) {
+        val repo = musicConfigRepository ?: return
+        val previous = musicPersistJob
+        musicPersistJob = viewModelScope.launch {
+            previous?.join()
+            try {
+                operation(repo)
+                successEffect?.let { _sideEffects.send(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _sideEffects.send(ReaderSideEffect.ShowToast(errorMessage))
+            }
+        }
+    }
+
+    private fun draftFrom(config: PdfMusicConfig?): MusicConfigDraft {
+        if (config == null) return MusicConfigDraft()
+        val selectedMode = when {
+            config.activeMode != MusicScrollMode.MANUAL -> config.activeMode
+            config.hasBpmParameters -> MusicScrollMode.BPM
+            config.hasDurationParameters -> MusicScrollMode.DURATION
+            else -> MusicScrollMode.BPM
+        }
+        val defaults = MusicConfigDraft()
+        return MusicConfigDraft(
+            selectedMode = selectedMode,
+            bpmText = config.bpm?.let(MusicConfigFormatter::formatNumber).orEmpty(),
+            beatsPerBarText = config.beatsPerBar?.let(MusicConfigFormatter::formatNumber) ?: defaults.beatsPerBarText,
+            timeSignatureLabel = if (config.beatsPerBar == null) defaults.timeSignatureLabel else config.timeSignatureLabel,
+            measureInputMode = config.measureInputMode ?: MeasureInputMode.TOTAL_BARS,
+            totalBarsText = config.totalBars?.toString().orEmpty(),
+            barsPerPageText = config.barsPerPage?.let(MusicConfigFormatter::formatNumber).orEmpty(),
+            durationMinutesText = config.durationSeconds?.let { (it / 60).toString() }.orEmpty(),
+            durationSecondsText = config.durationSeconds?.let { (it % 60).toString() }.orEmpty()
+        )
     }
 
     private fun toggleOverlay() {
@@ -1411,7 +1675,7 @@ class ReaderViewModel(
     private fun saveCurrentSpeedAsDocumentDefault() {
         val doc = _viewState.value.document ?: return
         val docUri = doc.uri.toString()
-        val speed = _viewState.value.currentSpeedPxPerSec
+        val speed = PdfDocumentRecord.sanitizeSpeed(_viewState.value.currentSpeedPxPerSec)
         viewModelScope.launch {
             sessionStore.saveCustomDocumentSpeed(docUri, speed)
             if (doc.fileName.isNotBlank()) {
@@ -1424,6 +1688,7 @@ class ReaderViewModel(
 
     private fun resetDocumentSpeedToDefault() {
         val docUri = _viewState.value.document?.uri?.toString() ?: return
+        switchToManualIfMusical()
         viewModelScope.launch {
             sessionStore.clearCustomDocumentSpeed(docUri)
             val globalDefault = sessionStore.getGlobalDefaultSpeed().firstOrNull()
@@ -1453,6 +1718,7 @@ class ReaderViewModel(
     }
 
     companion object {
+        private const val PREVIEW_DOCUMENT_ID = "preview"
         private val ANNOTATION_COMPARATOR: Comparator<PdfAnnotation> =
             compareBy<PdfAnnotation> { it.zOrder }
                 .thenBy { it.createdAt }

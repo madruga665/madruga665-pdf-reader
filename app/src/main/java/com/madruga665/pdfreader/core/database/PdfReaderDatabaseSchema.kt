@@ -2,12 +2,13 @@ package com.madruga665.pdfreader.core.database
 
 object PdfReaderDatabaseSchema {
     const val DATABASE_NAME = "pdf_reader.db"
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
 
     const val TABLE_PDF_DOCUMENTS = "pdf_documents"
     const val TABLE_FAVORITE_FOLDERS = "favorite_folders"
     const val TABLE_APP_SETTINGS = "app_settings"
     const val TABLE_PDF_ANNOTATIONS = "pdf_annotations"
+    const val TABLE_PDF_MUSIC_CONFIGS = "pdf_music_configs"
 
     const val SETTING_GLOBAL_DEFAULT_SPEED = "global_default_speed"
     const val SETTING_DATASTORE_MIGRATION_COMPLETED = "datastore_migration_completed"
@@ -27,10 +28,15 @@ object PdfReaderDatabaseSchema {
         TABLE_APP_SETTINGS
     )
 
-    val REQUIRED_TABLES: Set<String> = REQUIRED_V1_TABLES + TABLE_PDF_ANNOTATIONS
+    val REQUIRED_V2_TABLES: Set<String> = REQUIRED_V1_TABLES + TABLE_PDF_ANNOTATIONS
 
-    fun requiredTablesForVersion(schemaVersion: Int): Set<String> =
-        if (schemaVersion >= 2) REQUIRED_TABLES else REQUIRED_V1_TABLES
+    val REQUIRED_TABLES: Set<String> = REQUIRED_V2_TABLES + TABLE_PDF_MUSIC_CONFIGS
+
+    fun requiredTablesForVersion(schemaVersion: Int): Set<String> = when {
+        schemaVersion >= 3 -> REQUIRED_TABLES
+        schemaVersion >= 2 -> REQUIRED_V2_TABLES
+        else -> REQUIRED_V1_TABLES
+    }
 
     val REQUIRED_PDF_DOCUMENTS_COLUMNS: Set<String> = setOf(
         "id",
@@ -72,6 +78,20 @@ object PdfReaderDatabaseSchema {
         "opacity",
         "payload_json",
         "z_order",
+        "created_at",
+        "updated_at"
+    )
+
+    val REQUIRED_PDF_MUSIC_CONFIGS_COLUMNS: Set<String> = setOf(
+        "document_id",
+        "active_mode",
+        "bpm",
+        "beats_per_bar",
+        "time_signature_label",
+        "measure_input_mode",
+        "total_bars",
+        "bars_per_page",
+        "duration_seconds",
         "created_at",
         "updated_at"
     )
@@ -153,7 +173,26 @@ object PdfReaderDatabaseSchema {
         """.trimIndent()
     )
 
-    val DDL_STATEMENTS: List<String> = V1_DDL_STATEMENTS + V2_DDL_STATEMENTS
+    val V3_DDL_STATEMENTS: List<String> = listOf(
+        """
+        CREATE TABLE IF NOT EXISTS $TABLE_PDF_MUSIC_CONFIGS (
+            document_id TEXT PRIMARY KEY NOT NULL,
+            active_mode TEXT NOT NULL DEFAULT 'MANUAL' CHECK (active_mode IN ('MANUAL', 'BPM', 'DURATION')),
+            bpm REAL NULL CHECK (bpm IS NULL OR (bpm >= 20.0 AND bpm <= 300.0)),
+            beats_per_bar REAL NULL CHECK (beats_per_bar IS NULL OR (beats_per_bar >= 1.0 AND beats_per_bar <= 16.0)),
+            time_signature_label TEXT NULL,
+            measure_input_mode TEXT NULL CHECK (measure_input_mode IS NULL OR measure_input_mode IN ('TOTAL_BARS', 'BARS_PER_PAGE')),
+            total_bars INTEGER NULL CHECK (total_bars IS NULL OR (total_bars >= 1 AND total_bars <= 9999)),
+            bars_per_page REAL NULL CHECK (bars_per_page IS NULL OR (bars_per_page > 0.0 AND bars_per_page <= 500.0)),
+            duration_seconds INTEGER NULL CHECK (duration_seconds IS NULL OR (duration_seconds >= 5 AND duration_seconds <= 10800)),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY (document_id) REFERENCES $TABLE_PDF_DOCUMENTS(id) ON DELETE CASCADE
+        )
+        """.trimIndent()
+    )
+
+    val DDL_STATEMENTS: List<String> = V1_DDL_STATEMENTS + V2_DDL_STATEMENTS + V3_DDL_STATEMENTS
 
     fun createSchema(connection: SqliteConnection) {
         DDL_STATEMENTS.forEach { sql ->
@@ -176,6 +215,11 @@ object PdfReaderDatabaseSchema {
             }
             if (oldVersion < 2 && targetVersion >= 2) {
                 V2_DDL_STATEMENTS.forEach { sql ->
+                    tx.execSQL(sql)
+                }
+            }
+            if (oldVersion < 3 && targetVersion >= 3) {
+                V3_DDL_STATEMENTS.forEach { sql ->
                     tx.execSQL(sql)
                 }
             }

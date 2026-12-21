@@ -9,7 +9,11 @@ import com.madruga665.pdfreader.core.database.PdfReaderDatabaseSchema
 import com.madruga665.pdfreader.core.database.SqliteAppDatabase
 import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
+import com.madruga665.pdfreader.core.music.MeasureInputMode
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
+import com.madruga665.pdfreader.core.storage.SqliteMusicConfigRepository
 import com.madruga665.pdfreader.core.storage.SqlitePdfDocumentStore
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -224,7 +228,7 @@ class SqliteBackupValidatorTest {
             val result = validator.validateAndRead(v2File)
             assertTrue(result is BackupParseResult.Success)
             val success = result as BackupParseResult.Success
-            assertEquals(2, success.payload.schemaVersion)
+            assertEquals(PdfReaderDatabaseSchema.SCHEMA_VERSION, success.payload.schemaVersion)
             assertEquals(2, success.summary.annotationsCount)
             assertEquals(2, success.payload.annotations.size)
             assertEquals(setOf("ann-1", "ann-2"), success.payload.annotations.map { it.id }.toSet())
@@ -343,6 +347,192 @@ class SqliteBackupValidatorTest {
             assertTrue(invalidResult is BackupParseResult.Success)
             assertEquals(AppThemeMode.SYSTEM, (invalidResult as BackupParseResult.Success).payload.themeMode)
             assertEquals(AppThemeMode.SYSTEM, invalidResult.summary.themeMode)
+        }
+    }
+
+    private val v3DocumentInsert = """
+        INSERT INTO pdf_documents (
+            id, document_uri, file_name, page_count, current_page_index,
+            normalized_scroll_ratio, zoom_scale, preferred_speed_px_per_sec,
+            custom_default_speed_px_per_sec, last_accessed_at,
+            is_in_recents, is_available, created_at, updated_at
+        ) VALUES (?, ?, 'doc.pdf', 8, 0, 0.0, 1.0, 90.0, NULL, 1000, 1, 1, 1000, 1000)
+    """.trimIndent()
+
+    @Test
+    fun `reads v3 backup music configs into payload and summary`() = runTest {
+        val (db, validator) = createValidator("host_v3.db")
+        db.use {
+            val v3File = tempFolder.newFile("v3_with_music.db")
+            val expected = mutableListOf<PdfMusicConfig>()
+            SqliteAppDatabase(JdbcSqliteDriver(v3File)).use { backupDb ->
+                val store = SqlitePdfDocumentStore(backupDb)
+                val musicRepo = SqliteMusicConfigRepository(backupDb)
+                val docA = store.registerOrOpenDocument("content://pdf/a.pdf", "a.pdf", 4, 1000L)
+                val docB = store.registerOrOpenDocument("content://pdf/b.pdf", "b.pdf", 4, 1000L)
+                expected += PdfMusicConfig(
+                    documentId = docA.id,
+                    activeMode = MusicScrollMode.BPM,
+                    bpm = 96.5,
+                    beatsPerBar = 3.0,
+                    timeSignatureLabel = "3/4",
+                    measureInputMode = MeasureInputMode.TOTAL_BARS,
+                    totalBars = 64,
+                    createdAt = 1000L,
+                    updatedAt = 2000L
+                )
+                expected += PdfMusicConfig(
+                    documentId = docB.id,
+                    activeMode = MusicScrollMode.MANUAL,
+                    durationSeconds = 225,
+                    createdAt = 1000L,
+                    updatedAt = 3000L
+                )
+                expected.forEach { musicRepo.upsert(it) }
+            }
+
+            val result = validator.validateAndRead(v3File)
+            assertTrue(result is BackupParseResult.Success)
+            val success = result as BackupParseResult.Success
+            assertEquals(3, success.payload.schemaVersion)
+            assertEquals(expected.toSet(), success.payload.musicConfigs.toSet())
+            assertEquals(2, success.summary.musicConfigsCount)
+        }
+    }
+
+    @Test
+    fun `accepts v1 and v2 backups without music table with empty musicConfigs`() = runTest {
+        val (db, validator) = createValidator("host_v1_v2_music.db")
+        db.use {
+            listOf(1, 2).forEach { version ->
+                val legacyFile = tempFolder.newFile("legacy_v${version}_music.db")
+                JdbcSqliteDriver(legacyFile, initializeSchema = false).use { d ->
+                    d.withConnection { conn ->
+                        PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                        if (version >= 2) PdfReaderDatabaseSchema.V2_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                        conn.execSQL("PRAGMA user_version = $version")
+                        conn.execSQL(v3DocumentInsert, arrayOf("legacy-doc", "content://pdf/legacy.pdf"))
+                    }
+                }
+
+                val result = validator.validateAndRead(legacyFile)
+                assertTrue("v$version should be accepted", result is BackupParseResult.Success)
+                val success = result as BackupParseResult.Success
+                assertEquals(version, success.payload.schemaVersion)
+                assertTrue(success.payload.musicConfigs.isEmpty())
+                assertEquals(0, success.summary.musicConfigsCount)
+                assertEquals(1, success.summary.sessionsCount)
+            }
+        }
+    }
+
+    @Test
+    fun `rejects user_version 4 with UNSUPPORTED_SCHEMA_VERSION`() = runTest {
+        val (db, validator) = createValidator("host_v4.db")
+        db.use {
+            val v4File = tempFolder.newFile("future_v4.db")
+            JdbcSqliteDriver(v4File).use { d ->
+                d.withConnection { conn -> conn.execSQL("PRAGMA user_version = 4") }
+            }
+
+            val result = validator.validateAndRead(v4File)
+            assertTrue(result is BackupParseResult.Failure)
+            assertEquals(BackupErrorReason.UNSUPPORTED_SCHEMA_VERSION, (result as BackupParseResult.Failure).reason)
+        }
+    }
+
+    @Test
+    fun `rejects v3 backup missing music table or required columns with INVALID_STRUCTURE`() = runTest {
+        val (db, validator) = createValidator("host_v3_invalid.db")
+        db.use {
+            val missingTableFile = tempFolder.newFile("v3_missing_music_table.db")
+            JdbcSqliteDriver(missingTableFile, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    PdfReaderDatabaseSchema.V2_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("PRAGMA user_version = 3")
+                }
+            }
+            val missingTableResult = validator.validateAndRead(missingTableFile)
+            assertTrue(missingTableResult is BackupParseResult.Failure)
+            assertEquals(BackupErrorReason.INVALID_STRUCTURE, (missingTableResult as BackupParseResult.Failure).reason)
+
+            val missingColsFile = tempFolder.newFile("v3_missing_music_cols.db")
+            JdbcSqliteDriver(missingColsFile, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    PdfReaderDatabaseSchema.V2_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL("CREATE TABLE pdf_music_configs (document_id TEXT PRIMARY KEY NOT NULL, active_mode TEXT)")
+                    conn.execSQL("PRAGMA user_version = 3")
+                }
+            }
+            val missingColsResult = validator.validateAndRead(missingColsFile)
+            assertTrue(missingColsResult is BackupParseResult.Failure)
+            assertEquals(BackupErrorReason.INVALID_STRUCTURE, (missingColsResult as BackupParseResult.Failure).reason)
+        }
+    }
+
+    @Test
+    fun `drops out of range or inconsistent music config rows from v3 backup`() = runTest {
+        val (db, validator) = createValidator("host_v3_rows.db")
+        db.use {
+            val v3File = tempFolder.newFile("v3_bad_rows.db")
+            JdbcSqliteDriver(v3File, initializeSchema = false).use { d ->
+                d.withConnection { conn ->
+                    PdfReaderDatabaseSchema.V1_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    PdfReaderDatabaseSchema.V2_DDL_STATEMENTS.forEach { sql -> conn.execSQL(sql) }
+                    conn.execSQL(
+                        """
+                        CREATE TABLE pdf_music_configs (
+                            document_id TEXT PRIMARY KEY NOT NULL,
+                            active_mode TEXT NOT NULL,
+                            bpm REAL NULL,
+                            beats_per_bar REAL NULL,
+                            time_signature_label TEXT NULL,
+                            measure_input_mode TEXT NULL,
+                            total_bars INTEGER NULL,
+                            bars_per_page REAL NULL,
+                            duration_seconds INTEGER NULL,
+                            created_at INTEGER NOT NULL,
+                            updated_at INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    conn.execSQL("PRAGMA user_version = 3")
+                    listOf("good", "slow", "incomplete").forEach { id ->
+                        conn.execSQL(v3DocumentInsert, arrayOf(id, "content://pdf/$id.pdf"))
+                    }
+                    conn.execSQL(
+                        "INSERT INTO pdf_music_configs (document_id, active_mode, duration_seconds, created_at, updated_at) " +
+                            "VALUES ('good', 'DURATION', 120, 1000, 2000)"
+                    )
+                    conn.execSQL(
+                        "INSERT INTO pdf_music_configs (document_id, active_mode, bpm, created_at, updated_at) " +
+                            "VALUES ('slow', 'MANUAL', 10.0, 1000, 2000)"
+                    )
+                    conn.execSQL(
+                        "INSERT INTO pdf_music_configs (document_id, active_mode, created_at, updated_at) " +
+                            "VALUES ('incomplete', 'BPM', 1000, 2000)"
+                    )
+                }
+            }
+
+            val result = validator.validateAndRead(v3File)
+            assertTrue(result is BackupParseResult.Success)
+            val success = result as BackupParseResult.Success
+            assertEquals(
+                listOf(
+                    PdfMusicConfig(
+                        documentId = "good",
+                        activeMode = MusicScrollMode.DURATION,
+                        durationSeconds = 120,
+                        createdAt = 1000L,
+                        updatedAt = 2000L
+                    )
+                ),
+                success.payload.musicConfigs
+            )
+            assertEquals(3, success.summary.sessionsCount)
         }
     }
 }

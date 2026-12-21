@@ -56,7 +56,8 @@ class MainActivity : ComponentActivity() {
                     sessionStore = appStorage.documentStore,
                     recentsRepository = appStorage.recentsRepository,
                     annotationRepository = appStorage.annotationRepository,
-                    annotatedPdfExporter = appStorage.annotatedPdfExporter
+                    annotatedPdfExporter = appStorage.annotatedPdfExporter,
+                    musicConfigRepository = appStorage.musicConfigRepository
                 ) as T
             }
         }
@@ -248,6 +249,14 @@ class MainActivity : ComponentActivity() {
 
                         is ReaderSideEffect.LaunchAnnotatedPdfExportPicker -> {
                             exportAnnotatedPdfLauncher.launch(effect.suggestedFileName)
+                        }
+
+                        is ReaderSideEffect.MusicConfigSaved -> {
+                            Toast.makeText(this@MainActivity, "Configuração musical salva", Toast.LENGTH_SHORT).show()
+                        }
+
+                        is ReaderSideEffect.MusicConfigCleared -> {
+                            Toast.makeText(this@MainActivity, "Configuração musical limpa", Toast.LENGTH_SHORT).show()
                         }
 
                         else -> {}

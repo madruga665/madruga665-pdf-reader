@@ -5,8 +5,9 @@ import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 
-const val CURRENT_BACKUP_SCHEMA_VERSION = 2
+const val CURRENT_BACKUP_SCHEMA_VERSION = 3
 
 data class BackupPayload(
     val schemaVersion: Int = CURRENT_BACKUP_SCHEMA_VERSION,
@@ -16,7 +17,8 @@ data class BackupPayload(
     val documents: List<PdfDocumentRecord> = emptyList(),
     val favoriteFolders: List<FavoriteFolder> = emptyList(),
     val annotations: List<PdfAnnotation> = emptyList(),
-    val themeMode: AppThemeMode = AppThemeMode.DEFAULT
+    val themeMode: AppThemeMode = AppThemeMode.DEFAULT,
+    val musicConfigs: List<PdfMusicConfig> = emptyList()
 ) {
     fun toSummary(): BackupSummary = BackupSummary(
         exportedAt = exportedAt,
@@ -27,7 +29,8 @@ data class BackupPayload(
         recentsCount = documents.count { it.isInRecents },
         favoriteFoldersCount = favoriteFolders.size,
         annotationsCount = annotations.size,
-        themeMode = themeMode
+        themeMode = themeMode,
+        musicConfigsCount = musicConfigs.size
     )
 }
 
@@ -45,7 +48,8 @@ data class BackupSummary(
     val recentsCount: Int,
     val favoriteFoldersCount: Int,
     val annotationsCount: Int = 0,
-    val themeMode: AppThemeMode = AppThemeMode.DEFAULT
+    val themeMode: AppThemeMode = AppThemeMode.DEFAULT,
+    val musicConfigsCount: Int = 0
 )
 
 data class PendingRestorePreview(

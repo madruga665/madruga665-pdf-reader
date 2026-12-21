@@ -31,7 +31,8 @@ object BackupMerger {
                     .distinctBy { it.treeUri }
                     .sortedByDescending { it.pinnedTimestamp },
                 annotations = replacedAnnotations,
-                themeMode = incoming.themeMode
+                themeMode = incoming.themeMode,
+                musicConfigs = MusicConfigMergePolicy.remapAndFilter(incoming.musicConfigs, idRemap, validDocIds)
             )
         }
 
@@ -73,7 +74,11 @@ object BackupMerger {
             documents = mergedDocuments,
             favoriteFolders = mergedFolders,
             annotations = mergedAnnotations,
-            themeMode = resolvedThemeMode
+            themeMode = resolvedThemeMode,
+            musicConfigs = MusicConfigMergePolicy.merge(
+                local = MusicConfigMergePolicy.remapAndFilter(local.musicConfigs, documentIdRemap, validDocumentIds),
+                incoming = MusicConfigMergePolicy.remapAndFilter(incoming.musicConfigs, documentIdRemap, validDocumentIds)
+            )
         )
     }
 
@@ -207,7 +212,7 @@ object BackupMerger {
         }
     }
 
-    private fun resolveDocumentId(
+    internal fun resolveDocumentId(
         id: String,
         remap: Map<String, String>
     ): String {

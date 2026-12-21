@@ -8,4 +8,6 @@ sealed interface ReaderSideEffect {
     data object SpeedResetToDefault : ReaderSideEffect
     data class LaunchRelinkPdfPicker(val documentId: String) : ReaderSideEffect
     data class LaunchAnnotatedPdfExportPicker(val suggestedFileName: String) : ReaderSideEffect
+    data object MusicConfigSaved : ReaderSideEffect
+    data object MusicConfigCleared : ReaderSideEffect
 }

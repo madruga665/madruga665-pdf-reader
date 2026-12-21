@@ -19,5 +19,6 @@ data class ReaderViewState(
     val documentSavedSpeedPxPerSec: Float? = null,
     val isOverlayControlsVisible: Boolean = true,
     val error: ReaderErrorState = ReaderErrorState.None,
-    val annotations: ReaderAnnotationState = ReaderAnnotationState()
+    val annotations: ReaderAnnotationState = ReaderAnnotationState(),
+    val musicConfig: ReaderMusicConfigState = ReaderMusicConfigState()
 )

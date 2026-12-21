@@ -59,6 +59,20 @@ class DefaultAutoScrollEngine(
         }
     }
 
+    override fun setComputedVelocity(pixelsPerSec: Float) {
+        if (pixelsPerSec.isNaN()) return
+        val clamped = pixelsPerSec.coerceIn(
+            ScrollConfiguration.MIN_COMPUTED_VELOCITY_PX_PER_SEC,
+            ScrollConfiguration.MAX_VELOCITY_PX_PER_SEC
+        )
+        _scrollConfig.update {
+            it.copy(
+                velocityPxPerSec = clamped,
+                activePreset = SpeedPreset.CUSTOM
+            )
+        }
+    }
+
     override fun onFrame(deltaNanos: Long): Float {
         val config = _scrollConfig.value
         if (!config.isScrolling || deltaNanos <= 0) return 0.0f

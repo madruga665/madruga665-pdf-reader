@@ -11,5 +11,6 @@ interface AutoScrollEngine {
     fun toggle()
     fun setVelocity(pixelsPerSec: Float)
     fun setPreset(preset: SpeedPreset)
+    fun setComputedVelocity(pixelsPerSec: Float)
     fun onFrame(deltaNanos: Long): Float
 }

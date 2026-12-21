@@ -38,4 +38,22 @@ class ScrollConfigurationTest {
         assertEquals(92.0f, ScrollConfiguration.stepVelocity(90.6f, +1), 0.0001f)
         assertEquals(90.0f, ScrollConfiguration.stepVelocity(90.6f, -1), 0.0001f)
     }
+
+    @Test
+    fun computedVelocityFloorIsOnePxPerSecond() {
+        assertEquals(1.0f, ScrollConfiguration.MIN_COMPUTED_VELOCITY_PX_PER_SEC, 0.0001f)
+        assertEquals(3.0f, ScrollConfiguration(velocityPxPerSec = 3.0f).velocityPxPerSec, 0.0001f)
+        assertEquals(1.0f, ScrollConfiguration(velocityPxPerSec = 1.0f).velocityPxPerSec, 0.0001f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsVelocityBelowComputedFloor() {
+        ScrollConfiguration(velocityPxPerSec = 0.5f)
+    }
+
+    @Test
+    fun stepVelocity_keepsManualFloorOf10EvenFromComputedSpeed() {
+        assertEquals(10.0f, ScrollConfiguration.stepVelocity(3.0f, -1), 0.0001f)
+        assertEquals(10.0f, ScrollConfiguration.stepVelocity(3.0f, +1), 0.0001f)
+    }
 }

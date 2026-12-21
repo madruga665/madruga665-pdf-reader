@@ -9,6 +9,7 @@ import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.SpeedPreset
 import com.madruga665.pdfreader.core.storage.SqliteAnnotationRepository
+import com.madruga665.pdfreader.core.storage.SqliteMusicConfigRepository
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
@@ -109,7 +110,12 @@ class SqliteBackupValidator(
             PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS,
             PdfReaderDatabaseSchema.REQUIRED_PDF_ANNOTATIONS_COLUMNS
         )
-        if (!hasV1Columns || !hasV2Columns) {
+        val hasV3Columns = userVersion < 3 || hasRequiredColumns(
+            conn,
+            PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS,
+            PdfReaderDatabaseSchema.REQUIRED_PDF_MUSIC_CONFIGS_COLUMNS
+        )
+        if (!hasV1Columns || !hasV2Columns || !hasV3Columns) {
             return BackupParseResult.Failure(
                 reason = BackupErrorReason.INVALID_STRUCTURE,
                 message = "O arquivo SQLite selecionado possui estrutura incompatível."
@@ -139,6 +145,12 @@ class SqliteBackupValidator(
             emptyList()
         }
 
+        val musicConfigs = if (userVersion >= 3) {
+            SqliteMusicConfigRepository.queryAllMusicConfigs(conn)
+        } else {
+            emptyList()
+        }
+
         val payload = BackupPayload(
             schemaVersion = userVersion,
             exportedAt = exportedAt,
@@ -147,7 +159,8 @@ class SqliteBackupValidator(
             documents = documents,
             favoriteFolders = folders,
             annotations = annotations,
-            themeMode = themeMode
+            themeMode = themeMode,
+            musicConfigs = musicConfigs
         )
         return BackupParseResult.Success(payload = payload, summary = payload.toSummary())
     }

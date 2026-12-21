@@ -11,6 +11,7 @@ import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -74,6 +75,13 @@ class SqlitePdfDocumentStore(
         awaitReady()
         return database.withConnection(readOnly = true) { conn ->
             SqliteAnnotationRepository.queryAllAnnotations(conn)
+        }
+    }
+
+    override suspend fun getAllMusicConfigsSnapshot(): List<PdfMusicConfig> {
+        awaitReady()
+        return database.withConnection(readOnly = true) { conn ->
+            SqliteMusicConfigRepository.queryAllMusicConfigs(conn)
         }
     }
 
@@ -630,7 +638,8 @@ class SqlitePdfDocumentStore(
         favoriteFolders: List<FavoriteFolder>,
         nowMillis: Long,
         annotations: List<PdfAnnotation>,
-        themeMode: AppThemeMode?
+        themeMode: AppThemeMode?,
+        musicConfigs: List<PdfMusicConfig>
     ) {
         awaitReady()
         val safeGlobalSpeed = PdfDocumentRecord.sanitizeSpeed(globalDefaultSpeedPxPerSec)
@@ -640,9 +649,14 @@ class SqlitePdfDocumentStore(
             .distinctBy { it.treeUri }
             .sortedByDescending { it.pinnedTimestamp }
         val deduplicatedAnnotations = deduplicateAnnotations(annotations, validDocumentIds)
+        val validMusicConfigs = musicConfigs
+            .filter { it.documentId in validDocumentIds }
+            .groupBy { it.documentId }
+            .map { (_, configs) -> configs.maxBy { it.updatedAt } }
 
         database.withConnection { conn ->
             conn.inTransaction { tx ->
+                tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_ANNOTATIONS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS}")
                 tx.execSQL("DELETE FROM ${PdfReaderDatabaseSchema.TABLE_FAVORITE_FOLDERS}")
@@ -657,6 +671,10 @@ class SqlitePdfDocumentStore(
 
                 for (annotation in deduplicatedAnnotations) {
                     SqliteAnnotationRepository.upsertAnnotationRow(tx, annotation)
+                }
+
+                for (config in validMusicConfigs) {
+                    SqliteMusicConfigRepository.upsertMusicConfigRow(tx, config)
                 }
 
                 upsertAppSetting(
