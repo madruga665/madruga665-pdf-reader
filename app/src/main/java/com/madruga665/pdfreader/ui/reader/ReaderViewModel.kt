@@ -92,6 +92,8 @@ class ReaderViewModel(
     private val exportGeneration = AtomicLong(0L)
     private val suppressOverlayRevealOnAutoScrollPause = AtomicBoolean(false)
     private var lastLoadedUri: Uri? = null
+    private var musicPersistJob: Job? = null
+    private var manualSpeedRevision = 0L
 
     init {
         annotationPersistenceJob = if (annotationRepository != null) {
@@ -365,6 +367,10 @@ class ReaderViewModel(
                         if (openDocumentGeneration.get() != generation) return@launch
 
                         val loadedAnnotations = loadAnnotationsSafely(resolvedActiveDocumentId)
+                        currentCoroutineContext().ensureActive()
+                        if (openDocumentGeneration.get() != generation) return@launch
+
+                        musicPersistJob?.join()
                         currentCoroutineContext().ensureActive()
                         if (openDocumentGeneration.get() != generation) return@launch
 
@@ -1311,12 +1317,14 @@ class ReaderViewModel(
     }
 
     private fun setSpeed(speedPxPerSec: Float) {
+        manualSpeedRevision++
         switchToManualIfMusical()
         autoScrollEngine.setVelocity(speedPxPerSec)
         persistSpeed(speedPxPerSec)
     }
 
     private fun selectPreset(preset: SpeedPreset) {
+        manualSpeedRevision++
         switchToManualIfMusical()
         autoScrollEngine.setPreset(preset)
         if (preset != SpeedPreset.CUSTOM) {
@@ -1535,14 +1543,25 @@ class ReaderViewModel(
         val state = _viewState.value
         val config = state.musicConfig.savedConfig
         updateMusicState { ReaderMusicConfigState(geometry = it.geometry) }
+        val generation = openDocumentGeneration.get()
+        val docId = state.activeDocumentId
+        val revision = manualSpeedRevision
         viewModelScope.launch {
             val fallback = state.documentSavedSpeedPxPerSec
                 ?: sessionStore.getGlobalDefaultSpeed().firstOrNull()
                 ?: SpeedPreset.MEDIUM.speedPxPerSec
+            val current = _viewState.value
+            if (openDocumentGeneration.get() != generation) return@launch
+            if (current.activeDocumentId != docId) return@launch
+            if (current.musicConfig.savedConfig != null) return@launch
+            if (manualSpeedRevision != revision) return@launch
             autoScrollEngine.setVelocity(fallback)
         }
         if (config != null) {
-            persistMusicChange(ReaderSideEffect.MusicConfigCleared) { it.delete(config.documentId) }
+            persistMusicChange(
+                ReaderSideEffect.MusicConfigCleared,
+                errorMessage = "Não foi possível limpar a configuração musical."
+            ) { it.delete(config.documentId) }
         }
     }
 
@@ -1556,17 +1575,20 @@ class ReaderViewModel(
 
     private fun persistMusicChange(
         successEffect: ReaderSideEffect?,
+        errorMessage: String = "Não foi possível salvar a configuração musical.",
         operation: suspend (MusicConfigRepository) -> Unit
     ) {
         val repo = musicConfigRepository ?: return
-        viewModelScope.launch {
+        val previous = musicPersistJob
+        musicPersistJob = viewModelScope.launch {
+            previous?.join()
             try {
                 operation(repo)
                 successEffect?.let { _sideEffects.send(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _sideEffects.send(ReaderSideEffect.ShowToast("Não foi possível salvar a configuração musical."))
+                _sideEffects.send(ReaderSideEffect.ShowToast(errorMessage))
             }
         }
     }
@@ -1653,7 +1675,7 @@ class ReaderViewModel(
     private fun saveCurrentSpeedAsDocumentDefault() {
         val doc = _viewState.value.document ?: return
         val docUri = doc.uri.toString()
-        val speed = _viewState.value.currentSpeedPxPerSec
+        val speed = PdfDocumentRecord.sanitizeSpeed(_viewState.value.currentSpeedPxPerSec)
         viewModelScope.launch {
             sessionStore.saveCustomDocumentSpeed(docUri, speed)
             if (doc.fileName.isNotBlank()) {
