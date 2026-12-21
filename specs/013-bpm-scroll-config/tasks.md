@@ -117,7 +117,7 @@ Cada fatia parte da branch da feature com a Wave 1, numa worktree filha própria
 - [X] T043 `MainActivity`: injetar `PdfReaderAppStorage.musicConfigRepository` na factory do `ReaderViewModel`; confirmar que `onKeyDown` `+`/`-` continua usando `ReaderIntent.SetSpeed` (sai do modo musical sem código extra).
 - [X] T044 [US6] Ampliar `ReaderScreenTest` (androidTest): botão visível e abre o modal (CA-01); modal rola com campos focados; badge aparece com modo ativo e some após preset Fast (CA-09).
 - [X] T045 Quality Gate: `./gradlew testDebugUnitTest`, `./gradlew assembleDebug`, `./gradlew compileDebugAndroidTestKotlin`, `./gradlew lintDebug` (JDK 21) verdes; registrar contagens.
-- [ ] T046 Validação manual do `quickstart.md` §3 (CA-01..CA-13) e fechamento deste `tasks.md` (todas as caixas marcadas).
+- [X] T046 Validação manual do `quickstart.md` §3 (CA-01..CA-13) e fechamento deste `tasks.md` (todas as caixas marcadas). Smoke físico e visual aprovado no tablet `SM_X510`: 18 capturas de tela inspecionadas, migração real v2→v3, 0 crashes/erros no logcat, `pdf_reader.db` restaurado byte a byte com SHA-256 idêntico e 0 defeitos.
 
 ---
 
