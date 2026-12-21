@@ -78,7 +78,7 @@ interface MusicConfigRepository {
 ```
 
 - Todas as operações via `SqliteAppDatabase.withConnection` (driver em `Dispatchers.IO`).
-- `upsert` = `INSERT ... ON CONFLICT(document_id) DO UPDATE`; falha de FK (documento inexistente) é propagada como exceção — o VM só chama com `activeDocumentId` válido.
+- `upsert` = `INSERT OR REPLACE INTO pdf_music_configs`: `ON CONFLICT ... DO UPDATE` exige SQLite `>= 3.24`, ausente em parte dos aparelhos do `minSdk 26`. O `REPLACE` (delete + insert da linha) é seguro porque `pdf_music_configs` não tem tabelas filhas, então nada é apagado em cascata; falha de FK (documento inexistente) continua sendo lançada como exceção — o VM só chama com `activeDocumentId` válido.
 - `setActiveMode` sem linha → no-op; mudar para `BPM`/`DURATION` sem parâmetros do modo → no-op (invariante de §3 do data-model).
 - Leitura descarta linhas inválidas (`PdfMusicConfig.sanitizeOrNull`).
 - `PdfDocumentStore` ganha `suspend fun getAllMusicConfigsSnapshot(): List<PdfMusicConfig> = emptyList()` e o parâmetro `musicConfigs: List<PdfMusicConfig> = emptyList()` em `replaceDatabaseSnapshot` (default preserva chamadores existentes).
