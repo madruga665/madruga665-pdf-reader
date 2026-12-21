@@ -38,6 +38,7 @@ fun FloatingAutoScrollOverlay(
     savedSpeedPxPerSec: Float? = null,
     onSaveCurrentSpeedAsDefault: (() -> Unit)? = null,
     onResetSpeedToDefault: (() -> Unit)? = null,
+    musicBadgeText: String? = null,
     onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -117,7 +118,8 @@ fun FloatingAutoScrollOverlay(
                     onPresetSelect = onPresetSelect,
                     savedSpeedPxPerSec = savedSpeedPxPerSec,
                     onSaveCurrentSpeedAsDefault = onSaveCurrentSpeedAsDefault,
-                    onResetSpeedToDefault = onResetSpeedToDefault
+                    onResetSpeedToDefault = onResetSpeedToDefault,
+                    musicBadgeText = musicBadgeText
                 )
             }
         }

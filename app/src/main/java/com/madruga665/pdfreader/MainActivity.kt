@@ -56,7 +56,8 @@ class MainActivity : ComponentActivity() {
                     sessionStore = appStorage.documentStore,
                     recentsRepository = appStorage.recentsRepository,
                     annotationRepository = appStorage.annotationRepository,
-                    annotatedPdfExporter = appStorage.annotatedPdfExporter
+                    annotatedPdfExporter = appStorage.annotatedPdfExporter,
+                    musicConfigRepository = appStorage.musicConfigRepository
                 ) as T
             }
         }

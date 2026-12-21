@@ -30,6 +30,17 @@ import com.madruga665.pdfreader.ui.components.NeobrutalistDialog
 import com.madruga665.pdfreader.ui.components.SpeedSelectorControl
 import com.madruga665.pdfreader.ui.reader.ReaderViewState
 import com.madruga665.pdfreader.ui.theme.PdfReaderTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performScrollTo
+import com.madruga665.pdfreader.core.music.MusicConfigDraft
+import com.madruga665.pdfreader.ui.components.PdfMusicConfigSheet
+import com.madruga665.pdfreader.ui.reader.PdfMusicConfigLayoutSpec
+import com.madruga665.pdfreader.ui.reader.ReaderIntent
+import com.madruga665.pdfreader.ui.reader.ReaderMusicConfigState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -227,5 +238,91 @@ class ReaderScreenTest {
 
         val width = composeTestRule.onNodeWithTag("reader_empty_state_card").getUnclippedBoundsInRoot().width
         assertTrue("Expected reader empty card width in 379.dp..380.5.dp, was $width", width in 379.dp..380.5.dp)
+    }
+
+    private fun sampleDocument(pageCount: Int = 4) = PdfDocument(
+        uri = Uri.parse("content://docs/score.pdf"),
+        fileName = "score.pdf",
+        pageCount = pageCount,
+        fileSizeBytes = 1024,
+        pageAspectRatios = List(pageCount) { 0.75f }
+    )
+
+    @Test
+    fun musicConfigButton_opensSheetWithDocumentContext() {
+        val document = sampleDocument()
+        composeTestRule.setContent {
+            var state by remember {
+                mutableStateOf(ReaderViewState(document = document, totalPages = 4, isOverlayControlsVisible = false))
+            }
+            PdfReaderTheme {
+                AdaptiveReaderScaffold(
+                    viewState = state,
+                    windowWidthSizeClass = WindowWidthSizeClass.Compact,
+                    repository = fakeRepository,
+                    autoScrollEngine = engine,
+                    onIntent = { intent ->
+                        state = when (intent) {
+                            ReaderIntent.OpenMusicConfig ->
+                                state.copy(musicConfig = state.musicConfig.copy(isSheetOpen = true))
+                            ReaderIntent.DismissMusicConfig ->
+                                state.copy(musicConfig = state.musicConfig.copy(isSheetOpen = false))
+                            else -> state
+                        }
+                    },
+                    onOpenFilePicker = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("pdf_music_config_button").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Configurações do PDF").performClick()
+        composeTestRule.onNodeWithTag("pdf_music_config_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithText("score.pdf", substring = true, useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun musicConfigSheet_scrollsInternallyWithFocusedField() {
+        composeTestRule.setContent {
+            PdfReaderTheme {
+                Box(modifier = Modifier.requiredSize(width = 360.dp, height = 420.dp)) {
+                    PdfMusicConfigSheet(
+                        state = ReaderMusicConfigState(isSheetOpen = true, draft = MusicConfigDraft(bpmText = "120")),
+                        fileName = "score.pdf",
+                        pageCount = 4,
+                        metrics = PdfMusicConfigLayoutSpec.metricsFor(WindowWidthSizeClass.Compact),
+                        onIntent = {}
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag("music_bpm_field").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("music_bpm_field").assertIsFocused()
+        composeTestRule.onNodeWithTag("music_save").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun musicBadge_isShownWhileMusicalAndDisappearsAfterFastPreset() {
+        composeTestRule.setContent {
+            var badge by remember { mutableStateOf<String?>("120 BPM · 28 px/s") }
+            var preset by remember { mutableStateOf(SpeedPreset.CUSTOM) }
+            PdfReaderTheme {
+                SpeedSelectorControl(
+                    currentSpeedPxPerSec = 28f,
+                    activePreset = preset,
+                    onSpeedChange = { badge = null },
+                    onPresetSelect = {
+                        preset = it
+                        badge = null
+                    },
+                    musicBadgeText = badge
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("music_mode_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Fast").performClick()
+        composeTestRule.onNodeWithTag("music_mode_badge").assertDoesNotExist()
     }
 }
