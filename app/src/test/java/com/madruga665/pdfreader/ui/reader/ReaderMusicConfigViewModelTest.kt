@@ -15,11 +15,14 @@ import com.madruga665.pdfreader.core.music.MusicScrollWarning
 import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import com.madruga665.pdfreader.core.repository.PdfDocumentRepository
 import com.madruga665.pdfreader.core.storage.PdfDocumentStore
+import app.cash.turbine.test
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -40,10 +43,18 @@ class ReaderMusicConfigViewModelTest {
 
     private class FakeMusicConfigRepository : MusicConfigRepository {
         val configs = mutableMapOf<String, PdfMusicConfig>()
+        val getCalls = mutableListOf<String>()
+        var upsertGate: CompletableDeferred<Unit>? = null
+        var deleteGate: CompletableDeferred<Unit>? = null
+        var deleteError: Exception? = null
 
-        override suspend fun get(documentId: String): PdfMusicConfig? = configs[documentId]
+        override suspend fun get(documentId: String): PdfMusicConfig? {
+            getCalls += documentId
+            return configs[documentId]
+        }
 
         override suspend fun upsert(config: PdfMusicConfig) {
+            upsertGate?.await()
             configs[config.documentId] = config
         }
 
@@ -54,6 +65,8 @@ class ReaderMusicConfigViewModelTest {
         }
 
         override suspend fun delete(documentId: String) {
+            deleteGate?.await()
+            deleteError?.let { throw it }
             configs.remove(documentId)
         }
 
@@ -412,5 +425,121 @@ class ReaderMusicConfigViewModelTest {
         assertFalse(music.isSheetOpen)
         assertEquals(3, viewModel.viewState.value.currentPageIndex)
         assertTrue(musicRepo.configs.isEmpty())
+    }
+
+    private fun saveBpmDraft() {
+        send(ReaderIntent.OpenMusicConfig)
+        send(ReaderIntent.UpdateMusicConfigDraft(MusicConfigDraft(bpmText = "120", beatsPerBarText = "4", totalBarsText = "90")))
+        viewModel.onIntent(ReaderIntent.SaveMusicConfig)
+    }
+
+    @Test
+    fun `suspended bpm upsert followed by fast preset persists in order ending manual`() = runTest {
+        openDocument()
+        geometry()
+        val gate = CompletableDeferred<Unit>()
+        musicRepo.upsertGate = gate
+
+        saveBpmDraft()
+        send(ReaderIntent.SelectPreset(SpeedPreset.FAST))
+        assertTrue(musicRepo.configs.isEmpty())
+
+        gate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(MusicScrollMode.MANUAL, musicRepo.configs["doc-a"]!!.activeMode)
+        assertEquals(MusicScrollMode.MANUAL, music.activeMode)
+    }
+
+    @Test
+    fun `open document waits for pending upsert before reading music config`() = runTest {
+        openDocument()
+        geometry()
+        val gate = CompletableDeferred<Unit>()
+        musicRepo.upsertGate = gate
+        saveBpmDraft()
+        testDispatcher.scheduler.advanceUntilIdle()
+        musicRepo.getCalls.clear()
+
+        openDocument()
+        assertTrue(musicRepo.getCalls.isEmpty())
+
+        gate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("doc-a"), musicRepo.getCalls)
+        assertEquals(MusicScrollMode.BPM, music.savedConfig!!.activeMode)
+    }
+
+    @Test
+    fun `open document waits for pending delete before reading music config`() = runTest {
+        musicRepo.configs["doc-a"] = bpmConfig()
+        openDocument()
+        geometry()
+        val gate = CompletableDeferred<Unit>()
+        musicRepo.deleteGate = gate
+        viewModel.onIntent(ReaderIntent.ClearMusicConfig)
+        testDispatcher.scheduler.advanceUntilIdle()
+        musicRepo.getCalls.clear()
+
+        openDocument()
+        assertTrue(musicRepo.getCalls.isEmpty())
+
+        gate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("doc-a"), musicRepo.getCalls)
+        assertNull(music.savedConfig)
+    }
+
+    @Test
+    fun `clear with pending global default does not override speed of newly opened document`() = runTest {
+        musicRepo.configs["doc-a"] = bpmConfig()
+        openDocument()
+        geometry()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { pdfStore.getGlobalDefaultSpeed() } returns flow {
+            gate.await()
+            emit(55f)
+        }
+
+        send(ReaderIntent.ClearMusicConfig)
+        openDocument(id = "doc-b", customSpeed = 150f)
+        assertEquals(150f, speed, 0.001f)
+
+        gate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(150f, speed, 0.001f)
+    }
+
+    @Test
+    fun `save current musical speed as document default clamps to minimum`() = runTest {
+        musicRepo.configs["doc-a"] = bpmConfig(bpm = 60.0, beats = 4.0, totalBars = 300)
+        openDocument()
+        geometry()
+        assertEquals(4.0f, viewModel.viewState.value.currentSpeedPxPerSec, 0.001f)
+
+        viewModel.sideEffects.test {
+            send(ReaderIntent.SaveCurrentSpeedAsDocumentDefault)
+
+            coVerify { pdfStore.saveCustomDocumentSpeed("content://docs/doc-a.pdf", 10.0f) }
+            assertEquals(10.0f, viewModel.viewState.value.documentSavedSpeedPxPerSec!!, 0.001f)
+            assertEquals(ReaderSideEffect.SpeedSavedForDocument(10.0f), awaitItem())
+        }
+    }
+
+    @Test
+    fun `delete failure on clear emits clear error message`() = runTest {
+        musicRepo.configs["doc-a"] = bpmConfig()
+        musicRepo.deleteError = IllegalStateException("boom")
+        openDocument()
+        geometry()
+
+        viewModel.sideEffects.test {
+            send(ReaderIntent.ClearMusicConfig)
+
+            assertEquals(ReaderSideEffect.ShowToast("Não foi possível limpar a configuração musical."), awaitItem())
+        }
     }
 }

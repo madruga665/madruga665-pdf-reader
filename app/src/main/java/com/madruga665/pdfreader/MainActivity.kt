@@ -251,6 +251,14 @@ class MainActivity : ComponentActivity() {
                             exportAnnotatedPdfLauncher.launch(effect.suggestedFileName)
                         }
 
+                        is ReaderSideEffect.MusicConfigSaved -> {
+                            Toast.makeText(this@MainActivity, "Configuração musical salva", Toast.LENGTH_SHORT).show()
+                        }
+
+                        is ReaderSideEffect.MusicConfigCleared -> {
+                            Toast.makeText(this@MainActivity, "Configuração musical limpa", Toast.LENGTH_SHORT).show()
+                        }
+
                         else -> {}
                     }
                 }
