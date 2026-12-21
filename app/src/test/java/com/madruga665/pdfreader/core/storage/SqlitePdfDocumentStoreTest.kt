@@ -12,6 +12,8 @@ import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
 import com.madruga665.pdfreader.core.model.ReadingSession
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.music.MusicScrollMode
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -655,6 +657,113 @@ class SqlitePdfDocumentStoreTest {
             "Found SQLite 3.24+ ON CONFLICT syntax incompatible with API 26-29",
             executedSql.none { it.contains("ON CONFLICT", ignoreCase = true) }
         )
+    }
+
+    private fun musicConfig(documentId: String, updatedAt: Long = 2000L) = PdfMusicConfig(
+        documentId = documentId,
+        activeMode = MusicScrollMode.DURATION,
+        durationSeconds = 180,
+        createdAt = 1000L,
+        updatedAt = updatedAt
+    )
+
+    private suspend fun orphanMusicConfigCount(): Int = database.withConnection(readOnly = true) { conn ->
+        conn.rawQuery(
+            "SELECT COUNT(*) FROM ${PdfReaderDatabaseSchema.TABLE_PDF_MUSIC_CONFIGS} " +
+                "WHERE document_id NOT IN (SELECT id FROM ${PdfReaderDatabaseSchema.TABLE_PDF_DOCUMENTS})"
+        ).use { cursor -> if (cursor.moveToNext()) cursor.getInt(0) else 0 }
+    }
+
+    @Test
+    fun `relinkDocument with different pageCount keeps music config row`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val doc = store.registerOrOpenDocument("content://pdf/old.pdf", "old.pdf", 3, 1000L)
+        musicRepo.upsert(musicConfig(doc.id))
+
+        store.relinkDocument(doc.id, "content://pdf/new.pdf", "new.pdf", 7, nowMillis = 5000L).getOrThrow()
+
+        assertEquals(musicConfig(doc.id), musicRepo.get(doc.id))
+        assertEquals(7, store.getById(doc.id)?.pageCount)
+    }
+
+    @Test
+    fun `relinkDocument consolidation removes duplicate document music config`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val target = store.registerOrOpenDocument("content://pdf/target.pdf", "target.pdf", 3, 1000L)
+        val duplicate = store.registerOrOpenDocument("content://pdf/dup.pdf", "dup.pdf", 3, 1000L)
+        musicRepo.upsert(musicConfig(target.id, updatedAt = 2000L))
+        musicRepo.upsert(musicConfig(duplicate.id, updatedAt = 3000L))
+
+        store.relinkDocument(
+            targetDocumentId = target.id,
+            newUri = duplicate.documentUri,
+            newFileName = "dup.pdf",
+            newPageCount = 3,
+            consolidateConflictingDocumentId = duplicate.id,
+            nowMillis = 5000L
+        ).getOrThrow()
+
+        assertEquals(listOf(musicConfig(target.id, updatedAt = 2000L)), store.getAllMusicConfigsSnapshot())
+        assertEquals(0, orphanMusicConfigCount())
+    }
+
+    @Test
+    fun `removeFromRecents and clearAllRecents leave no orphan music configs`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val removed = store.registerOrOpenDocument("content://pdf/removed.pdf", "removed.pdf", 3, 1000L)
+        val cleared = store.registerOrOpenDocument("content://pdf/cleared.pdf", "cleared.pdf", 3, 1000L)
+        val kept = store.registerOrOpenDocument("content://pdf/kept.pdf", "kept.pdf", 3, 1000L)
+        listOf(removed, cleared, kept).forEach { musicRepo.upsert(musicConfig(it.id)) }
+        store.setDocumentAvailability(removed.documentUri, false)
+        store.setDocumentAvailability(cleared.documentUri, false)
+
+        store.removeFromRecents(removed.id, deleteIfUnavailable = true)
+        assertNull(musicRepo.get(removed.id))
+
+        store.clearAllRecents()
+        assertNull(musicRepo.get(cleared.id))
+        assertEquals(listOf(musicConfig(kept.id)), store.getAllMusicConfigsSnapshot())
+        assertEquals(0, orphanMusicConfigCount())
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot replaces all music configs and drops unknown document ids`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val oldDoc = store.registerOrOpenDocument("content://pdf/old.pdf", "old.pdf", 3, 1000L)
+        musicRepo.upsert(musicConfig(oldDoc.id))
+
+        val newDoc = PdfDocumentRecord.createSanitized(
+            id = "new-doc",
+            documentUri = "content://pdf/new.pdf",
+            fileName = "new.pdf",
+            pageCount = 4,
+            lastAccessedAt = 3000L
+        )
+        store.replaceDatabaseSnapshot(
+            globalDefaultSpeedPxPerSec = 100f,
+            documents = listOf(newDoc),
+            favoriteFolders = emptyList(),
+            nowMillis = 4000L,
+            musicConfigs = listOf(musicConfig("new-doc", updatedAt = 3500L), musicConfig("ghost-doc"))
+        )
+
+        assertEquals(listOf(musicConfig("new-doc", updatedAt = 3500L)), store.getAllMusicConfigsSnapshot())
+    }
+
+    @Test
+    fun `replaceDatabaseSnapshot without musicConfigs clears existing music configs`() = runTest {
+        val musicRepo = SqliteMusicConfigRepository(database)
+        val doc = store.registerOrOpenDocument("content://pdf/keep.pdf", "keep.pdf", 3, 1000L)
+        musicRepo.upsert(musicConfig(doc.id))
+
+        store.replaceDatabaseSnapshot(
+            globalDefaultSpeedPxPerSec = 100f,
+            documents = listOf(doc),
+            favoriteFolders = emptyList(),
+            nowMillis = 4000L
+        )
+
+        assertTrue(store.getAllMusicConfigsSnapshot().isEmpty())
     }
 
     private class SqlRecordingDriver(

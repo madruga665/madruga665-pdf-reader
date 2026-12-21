@@ -4,6 +4,7 @@ import com.madruga665.pdfreader.core.annotations.PdfAnnotation
 import com.madruga665.pdfreader.core.model.AppThemeMode
 import com.madruga665.pdfreader.core.model.FavoriteFolder
 import com.madruga665.pdfreader.core.model.PdfDocumentRecord
+import com.madruga665.pdfreader.core.music.PdfMusicConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -12,6 +13,7 @@ interface PdfDocumentStore : ReadingSessionStore {
     fun observeAllDocuments(): Flow<List<PdfDocumentRecord>>
     suspend fun getAllDocumentsSnapshot(): List<PdfDocumentRecord>
     suspend fun getAllAnnotationsSnapshot(): List<PdfAnnotation> = emptyList()
+    suspend fun getAllMusicConfigsSnapshot(): List<PdfMusicConfig> = emptyList()
     suspend fun getById(id: String): PdfDocumentRecord?
     suspend fun getByUri(documentUri: String): PdfDocumentRecord?
 
@@ -75,7 +77,8 @@ interface PdfDocumentStore : ReadingSessionStore {
         favoriteFolders: List<FavoriteFolder>,
         nowMillis: Long = System.currentTimeMillis(),
         annotations: List<PdfAnnotation> = emptyList(),
-        themeMode: AppThemeMode? = null
+        themeMode: AppThemeMode? = null,
+        musicConfigs: List<PdfMusicConfig> = emptyList()
     )
 
     companion object {
