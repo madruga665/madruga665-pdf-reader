@@ -133,7 +133,8 @@ data class PdfMusicConfig(
                 activeMode = MusicScrollMode.fromStorageValue(activeMode),
                 bpm = bpm,
                 beatsPerBar = beatsPerBar,
-                timeSignatureLabel = timeSignatureLabel,
+                timeSignatureLabel = timeSignatureLabel?.trim()
+                    ?.takeIf { raw -> TimeSignaturePreset.entries.any { it.label == raw } },
                 measureInputMode = measureInputMode?.let(MeasureInputMode::fromStorageValue),
                 totalBars = totalBars,
                 barsPerPage = barsPerPage,

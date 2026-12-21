@@ -208,4 +208,28 @@ class PdfMusicConfigTest {
         assertEquals(false, ScrollGeometry(100f, 0f, 8f, listOf(0.75f)).isMeasured)
         assertEquals(true, ScrollGeometry(100f, 100f, 8f, listOf(0.75f)).isMeasured)
     }
+
+    private fun sanitizeLabel(label: String?) = PdfMusicConfig.sanitizeOrNull(
+        documentId = "doc-1",
+        activeMode = "MANUAL",
+        bpm = null,
+        beatsPerBar = null,
+        timeSignatureLabel = label,
+        measureInputMode = null,
+        totalBars = null,
+        barsPerPage = null,
+        durationSeconds = null,
+        createdAt = 1L,
+        updatedAt = 2L
+    )!!.timeSignatureLabel
+
+    @Test
+    fun `sanitizeOrNull keeps only allowlisted time signature labels`() {
+        assertEquals("4/4", sanitizeLabel("4/4"))
+        assertEquals("6/8", sanitizeLabel(" 6/8 "))
+        assertNull(sanitizeLabel("7/9"))
+        assertNull(sanitizeLabel("<script>"))
+        assertNull(sanitizeLabel("x".repeat(100_000)))
+        assertNull(sanitizeLabel(null))
+    }
 }

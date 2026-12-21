@@ -37,6 +37,7 @@ import com.madruga665.pdfreader.core.music.MusicScrollLimits
 import com.madruga665.pdfreader.core.music.MusicScrollMode
 import com.madruga665.pdfreader.core.music.MusicScrollWarning
 import com.madruga665.pdfreader.core.music.PdfMusicConfig
+import com.madruga665.pdfreader.core.music.ScrollableDistanceCalculator
 import com.madruga665.pdfreader.core.music.TimeSignaturePreset
 import com.madruga665.pdfreader.ui.reader.PdfMusicConfigLayoutMetrics
 import com.madruga665.pdfreader.ui.reader.ReaderIntent
@@ -97,6 +98,7 @@ fun PdfMusicConfigSheet(
                         color = scheme.onSurface
                     )
                     val distance = (state.preview ?: state.appliedResult)?.scrollableDistancePx
+                        ?: state.geometry?.takeIf { it.isMeasured }?.let(ScrollableDistanceCalculator::scrollableDistancePx)
                     Text(
                         text = buildString {
                             append("$pageCount páginas")
@@ -239,7 +241,12 @@ fun PdfMusicConfigSheet(
                         } else {
                             buildString {
                                 append("Duração ${MusicConfigFormatter.formatDuration(preview.durationSeconds)}")
-                                preview.appliedSpeedPxPerSec?.let { append(" · ${it.roundToInt()} px/s") }
+                                preview.appliedSpeedPxPerSec?.let { append(" · ${MusicConfigFormatter.formatPreviewSpeed(it)}") }
+                                if (draft.selectedMode == MusicScrollMode.BPM) {
+                                    preview.effectiveTotalBars?.let {
+                                        append(" · ${MusicConfigFormatter.formatEffectiveBars(it)} compassos")
+                                    }
+                                }
                             }
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -272,7 +279,7 @@ fun PdfMusicConfigSheet(
                                 onClick = { onIntent(ReaderIntent.ClearMusicConfig) }
                             )
                         }
-                        val reactivateMode = saved?.let(::reactivatableMode)
+                        val reactivateMode = saved?.let { reactivatableMode(it, draft.selectedMode) }
                         if (reactivateMode != null) {
                             SheetButton(
                                 text = "Reativar ${modeLabel(reactivateMode)}",
@@ -303,11 +310,13 @@ fun PdfMusicConfigSheet(
     }
 }
 
-private fun reactivatableMode(config: PdfMusicConfig): MusicScrollMode? = when {
-    config.activeMode != MusicScrollMode.MANUAL -> null
-    config.hasBpmParameters -> MusicScrollMode.BPM
-    config.hasDurationParameters -> MusicScrollMode.DURATION
-    else -> null
+private fun reactivatableMode(config: PdfMusicConfig, selectedMode: MusicScrollMode): MusicScrollMode? {
+    if (config.activeMode != MusicScrollMode.MANUAL) return null
+    val available = listOfNotNull(
+        MusicScrollMode.BPM.takeIf { config.hasBpmParameters },
+        MusicScrollMode.DURATION.takeIf { config.hasDurationParameters }
+    )
+    return selectedMode.takeIf { it in available } ?: available.firstOrNull()
 }
 
 private fun modeLabel(mode: MusicScrollMode): String = when (mode) {
