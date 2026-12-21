@@ -202,6 +202,14 @@ class ReaderViewModel(
             is ReaderIntent.DismissClearCurrentPage -> dismissClearCurrentPage()
             is ReaderIntent.RequestExportAnnotatedPdf -> requestExportAnnotatedPdf()
             is ReaderIntent.ExportAnnotatedPdfToUri -> exportAnnotatedPdfToUri(intent.targetUri)
+            is ReaderIntent.OpenMusicConfig -> Unit
+            is ReaderIntent.DismissMusicConfig -> Unit
+            is ReaderIntent.UpdateMusicConfigDraft -> Unit
+            is ReaderIntent.TapTempo -> Unit
+            is ReaderIntent.SaveMusicConfig -> Unit
+            is ReaderIntent.ReactivateMusicMode -> Unit
+            is ReaderIntent.ClearMusicConfig -> Unit
+            is ReaderIntent.ViewportGeometryChanged -> Unit
         }
     }
 

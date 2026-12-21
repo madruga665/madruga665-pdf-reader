@@ -72,4 +72,39 @@ class AutoScrollEngineTest {
         val result = engine.onFrame(16_666_666L)
         assertEquals(0.0f, result, 0.0001f)
     }
+
+    @Test
+    fun setComputedVelocity_clampsWithinComputedBounds_1_to_500() {
+        engine.setComputedVelocity(0.5f)
+        assertEquals(1.0f, engine.scrollConfig.value.velocityPxPerSec, 0.001f)
+
+        engine.setComputedVelocity(5f)
+        assertEquals(5.0f, engine.scrollConfig.value.velocityPxPerSec, 0.001f)
+        assertEquals(SpeedPreset.CUSTOM, engine.scrollConfig.value.activePreset)
+
+        engine.setComputedVelocity(900f)
+        assertEquals(500f, engine.scrollConfig.value.velocityPxPerSec, 0.001f)
+
+        engine.setComputedVelocity(42f)
+        engine.setComputedVelocity(Float.NaN)
+        assertEquals(42f, engine.scrollConfig.value.velocityPxPerSec, 0.001f)
+    }
+
+    @Test
+    fun setComputedVelocity_doesNotChangeScrollingState() {
+        engine.setComputedVelocity(26.7f)
+        assertFalse(engine.scrollConfig.value.isScrolling)
+
+        engine.start()
+        engine.setComputedVelocity(13.3f)
+        assertTrue(engine.scrollConfig.value.isScrolling)
+        assertEquals(13.3f * 0.5f, engine.onFrame(500_000_000L), 0.001f)
+    }
+
+    @Test
+    fun manualVelocityKeepsFloorOf10AfterComputedVelocity() {
+        engine.setComputedVelocity(3f)
+        engine.setVelocity(5f)
+        assertEquals(10f, engine.scrollConfig.value.velocityPxPerSec, 0.001f)
+    }
 }

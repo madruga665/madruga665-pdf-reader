@@ -224,7 +224,7 @@ class SqliteBackupValidatorTest {
             val result = validator.validateAndRead(v2File)
             assertTrue(result is BackupParseResult.Success)
             val success = result as BackupParseResult.Success
-            assertEquals(2, success.payload.schemaVersion)
+            assertEquals(PdfReaderDatabaseSchema.SCHEMA_VERSION, success.payload.schemaVersion)
             assertEquals(2, success.summary.annotationsCount)
             assertEquals(2, success.payload.annotations.size)
             assertEquals(setOf("ann-1", "ann-2"), success.payload.annotations.map { it.id }.toSet())

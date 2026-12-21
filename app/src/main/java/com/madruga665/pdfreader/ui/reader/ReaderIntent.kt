@@ -6,6 +6,8 @@ import com.madruga665.pdfreader.core.annotations.NormalizedPoint
 import com.madruga665.pdfreader.core.annotations.ShapeKind
 import com.madruga665.pdfreader.core.annotations.StrokeKind
 import com.madruga665.pdfreader.core.model.SpeedPreset
+import com.madruga665.pdfreader.core.music.MusicConfigDraft
+import com.madruga665.pdfreader.core.music.MusicScrollMode
 
 sealed interface ReaderIntent {
     data class OpenDocument(val uri: Uri) : ReaderIntent
@@ -72,4 +74,17 @@ sealed interface ReaderIntent {
     data object DismissClearCurrentPage : ReaderIntent
     data object RequestExportAnnotatedPdf : ReaderIntent
     data class ExportAnnotatedPdfToUri(val targetUri: Uri) : ReaderIntent
+
+    data object OpenMusicConfig : ReaderIntent
+    data object DismissMusicConfig : ReaderIntent
+    data class UpdateMusicConfigDraft(val draft: MusicConfigDraft) : ReaderIntent
+    data object TapTempo : ReaderIntent
+    data object SaveMusicConfig : ReaderIntent
+    data class ReactivateMusicMode(val mode: MusicScrollMode) : ReaderIntent
+    data object ClearMusicConfig : ReaderIntent
+    data class ViewportGeometryChanged(
+        val widthPx: Float,
+        val heightPx: Float,
+        val pageSpacingPx: Float
+    ) : ReaderIntent
 }
